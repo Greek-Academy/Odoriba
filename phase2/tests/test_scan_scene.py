@@ -34,7 +34,12 @@ def scene_and_matrix():
                 "poses": [pose[0], pose[1], None],
                 "contact": {"xyz": [10.0, 20.0, 30.0], "part": "furniture"}}
         result = {"bottleneck": neck, "bottleneck_furniture_only": {"capacity_cm": 6.0}}
-        scene = scn.result_scene(space, result, 2, np.linalg.inv(to_zup))
+        inv = np.linalg.inv(to_zup)
+        scene = scn.result_scene(space, result, 2, inv)
+        # 表の判定を決めた位置・持てる姿勢が無い所を最初に見せる場合
+        scene.update(expected_contact=sp.worst_contact(space, pose[1], True, 2)[0],
+                     at_decided=scn.result_scene(space, result, 2, inv, focus_s=150.0),
+                     at_no_pose=scn.result_scene(space, result, 2, inv, no_pose=True))
     return scene, to_zup, poses
 
 
@@ -84,4 +89,23 @@ def test_carriers_stand_on_the_floor_beside_the_furniture(scene_and_matrix):
 
 def test_contact_point_is_given_in_the_file_coordinates(scene_and_matrix):
     scene, to_zup, _ = scene_and_matrix
-    assert _zup(scene["bottleneck"]["contact"], to_zup)[0] == pytest.approx([10.0, 20.0, 30.0], abs=0.02)
+    # 当たる所は、最初に見せる位置の姿勢で一番余裕の小さい点
+    assert _zup(scene["bottleneck"]["contact"], to_zup)[0] == pytest.approx(scene["expected_contact"], abs=0.02)
+
+
+def test_first_view_is_the_position_that_decided_the_verdict(scene_and_matrix):
+    # 表の判定を決めた位置は、余裕が一番小さい位置(165cm)と違うことがある
+    decided = scene_and_matrix[0]["at_decided"]["bottleneck"]
+    assert decided["frame"] == 0 and decided["contact"] is not None
+
+
+def test_first_view_is_the_position_without_a_pose_when_that_is_the_reason(scene_and_matrix):
+    missing = scene_and_matrix[0]["at_no_pose"]["bottleneck"]
+    assert missing["frame"] == 2
+    assert missing["contact"] is None and missing["part"] is None
+
+
+def test_reach_is_flagged_only_where_the_clearance_is_negative(scene_and_matrix):
+    frames = scene_and_matrix[0]["frames"]
+    assert frames[0]["reach"] is False and frames[2]["reach"] is False
+    assert isinstance(frames[1]["reach"], bool)

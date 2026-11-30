@@ -158,7 +158,7 @@ def read_point(p):
 
 
 def can_view(row):
-    """3Dで見せられる候補か(掃引していない候補は、見せる姿勢が無い)。"""
+    """立体で見せられる候補か(掃引していない候補は、見せる姿勢が無い)。"""
     return row["verdict"] != "unknown" and not row.get("too_heavy_flat")
 
 
@@ -192,7 +192,7 @@ class App:
         self.default_preset = L.CARRIER_PRESET
         self.space = None
         self.route = None     # いまの中心線の (出発点, 目的地)
-        self.results = {}     # 判定ジョブ -> 3Dを作り直すのに要る値
+        self.results = {}     # 判定ジョブ -> 立体表示を作り直すのに要る値
         self.jobs = {}
         self.lock = threading.Lock()   # 中心線は ScanSpace に1つなので判定は1件ずつ
 
@@ -292,10 +292,15 @@ class App:
                     # 表より少し甘い値が出る。表と同じ傾きの格子で判定する
                     result = SP.judge(space, num_carriers=self.num_carriers, rrt=False,
                                       tilt_detail=True, log=lambda *_: None)
+                    # 寄る位置は、表の判定を決めた位置にそろえる(余裕が一番小さい
+                    # 位置とは違うことがある)
                     scene = SCN.result_scene(space, result, self.num_carriers,
-                                             np.linalg.inv(np.array(self.view["to_zup"])))
+                                             np.linalg.inv(np.array(self.view["to_zup"])),
+                                             focus_s=row["s"], no_pose=bool(row["no_pose_s"]))
             parts = SC.row_parts(row)
+            c = row["capacity_cm"]
             scene.update(name=row["name"], size=parts["size"], reason=parts["reason"],
+                         ok=bool(not row["no_pose_s"] and c is not None and c >= 0),
                          furniture_only=margin_text(scene["furniture_only_cm"]))
             self.jobs[job] = {"state": "done", "scene": scene}
         except Exception as e:
@@ -344,12 +349,12 @@ PAGE = """<!doctype html>
  <div id="headline" style="font-weight: bold"></div>
  <div class="row">
   <button id="playBtn" onclick="togglePlay()">▶ 運んでみる</button>
-  <button onclick="goWorst()">一番狭い所へ</button>
+  <button onclick="goWorst()">一番厳しい所へ</button>
   <input id="pos" type="range" min="0" max="0" step="0.02" value="0">
   <span id="posText"></span>
   <button onclick="clearResult()">重ねた結果を消す</button>
  </div>
- <div class="note">線の色: 緑=余裕あり / 黄=5cm未満 / 赤=足りない / 紫=持てる姿勢が無い。家具と人は、各位置で試した中で一番余裕のある姿勢。位置(15cmごと)の間は、動きが見やすいよう形をなめらかにつないでいるだけで、その途中で引っかからないかは確かめていない</div>
+ <div class="note">線の色: 緑=余裕あり / 黄=5cm未満 / 赤=足りない / 紫=持てる姿勢が無い・手が届かない。「一番厳しい所」は表の判定を決めた位置。家具と人は、各位置で試した中で一番余裕のある姿勢。位置(15cmごと)の間は、動きが見やすいよう形をなめらかにつないでいるだけで、その途中で引っかからないかは確かめていない</div>
 </div>
 <div class="row">この高さから上を隠す: <input id="cut" type="range" min="0" max="1000" value="1000">
  <span class="note" id="cutText">隠していない</span>
@@ -569,6 +574,8 @@ function setVerts(m, positions, indices) {
 }
 const V3 = (a, i) => new BABYLON.Vector3(a[i || 0], a[(i || 0) + 1], a[(i || 0) + 2]);
 function lineColor(c) { return c === null ? '#8e44ad' : c < 0 ? '#c0392b' : c < 5 ? '#f1c40f' : '#27ae60'; }
+// その位置の余裕。持てる姿勢が無い・手が届かない位置は null(壁との距離ではないので cm で言わない)
+function wallClearance(f) { return f.box === null || f.reach ? null : f.clearance; }
 function clearResult() {
   stopPlay();
   if (R) for (const m of R.meshes) m.dispose(false, true);
@@ -581,20 +588,23 @@ function showResult(d) {
   const meshes = [], fr = d.frames, w = d.bottleneck.frame;
   // 経路の線: 位置と位置の間を、両端の余裕の小さい方の色で塗る。壁の向こうでも見えるよう最後に描く
   for (let i = 0; i + 1 < fr.length; i++) {
-    const a = fr[i].clearance, b = fr[i + 1].clearance;
+    const a = wallClearance(fr[i]), b = wallClearance(fr[i + 1]);
     const t = BABYLON.MeshBuilder.CreateTube('seg', {path: [V3(fr[i].at), V3(fr[i + 1].at)], radius: 2.5 / unit, tessellation: 6}, scene);
     t.material = plainMat('seg', lineColor(a === null || b === null ? null : Math.min(a, b)), false);
     t.isPickable = false; t.renderingGroupId = 1;
     meshes.push(t);
   }
-  const box = rawMesh('furniture', fr[w].box, d.box_tris, '#2c6fbb');
-  const people = fr[w].people.map((v, k) => rawMesh('carrier' + k, v, d.people_tris, '#e07b39'));
+  // 一番厳しい所に持てる姿勢が無いこともあるので、形は姿勢のある位置のもので作っておく(showAt が差し替える)
+  const first = fr.find(f => f.box !== null);
+  const box = rawMesh('furniture', first.box, d.box_tris, '#2c6fbb');
+  const people = first.people.map((v, k) => rawMesh('carrier' + k, v, d.people_tris, '#e07b39'));
   meshes.push(box, ...people);
-  // 当たる所(一番余裕の小さい点)の印
-  const ok = d.bottleneck.capacity_cm >= 0;
+  // 当たる所(その姿勢で一番余裕の小さい点)の印。姿勢が無い位置なら、経路の上の家具の高さあたりに出す
+  const ok = d.ok;
   const mark = BABYLON.MeshBuilder.CreateSphere('mark', {diameter: 12 / unit}, scene);
   mark.material = plainMat('mark', ok ? '#27ae60' : '#c0392b', false);
-  mark.position = V3(d.bottleneck.contact);
+  if (d.bottleneck.contact) mark.position = V3(d.bottleneck.contact);
+  else { mark.position = V3(fr[w].at); mark.position.y += 60 / unit; }
   mark.isPickable = false; mark.renderingGroupId = 1;
   meshes.push(mark);
   R = {d, meshes, box, people, mark, t: w, playing: false};
@@ -629,7 +639,8 @@ function showAt(t) {
   // 片方に持てる姿勢が無いときは、つながずに近い方をそのまま出す
   if (a.box === null || b.box === null) u = u < 0.5 ? 0 : 1;
   const near = u < 0.5 ? a : b, has = near.box !== null;
-  const c = !has ? null : (u > 0 && u < 1) ? a.clearance + (b.clearance - a.clearance) * u : near.clearance;
+  // 数字は判定した位置のものだけを出す(間の値はつながない)
+  const c = has ? near.clearance : null;
   const ng = has && c < 0;
   R.box.setEnabled(has);
   R.people.forEach(m => m.setEnabled(has));
@@ -641,10 +652,11 @@ function showAt(t) {
   const sCm = a.s + (b.s - a.s) * (t - i);
   const where = '出発点から ' + (sCm / 100).toFixed(1) + 'm / ' + (d.length / 100).toFixed(1) + 'm: ';
   document.getElementById('posText').textContent = where + (!has ? '持てる姿勢が無い' :
+    near.reach ? '手が届かない' :
     ng ? 'あと' + Math.max(1, Math.round(-c)) + 'cm足りない' : '余裕' + Math.round(c) + 'cm') +
-    (Math.abs(t - d.bottleneck.frame) < 0.01 ? ' (一番狭い所)' : '');
+    (Math.abs(t - d.bottleneck.frame) < 0.01 ? ' (一番厳しい所)' : '');
 }
-// 一番狭い所を表示し、そこへ視点を寄せる。上の階の床で隠れないよう、その上を隠す
+// 一番厳しい所(表の判定を決めた位置)を表示し、そこへ視点を寄せる。上の階の床で隠れないよう、その上を隠す
 function goWorst() {
   if (!R) return;
   stopPlay();
@@ -653,7 +665,7 @@ function goWorst() {
   const s = document.getElementById('cut');
   const top = d.frames[w].at[1] + 240 / unit;
   if (top < bounds.max.y) { s.value = Math.ceil(s.max * (top - bounds.min.y) / (bounds.max.y - bounds.min.y)); setCut(); }
-  cam.setTarget(V3(d.bottleneck.contact));
+  cam.setTarget(R.mark.position.clone());
   cam.radius = 420 / unit;
   cam.beta = Math.min(cam.beta, 1.05);
   document.getElementById('view').scrollIntoView({behavior: 'smooth', block: 'center'});
