@@ -13,7 +13,7 @@
 回し、「出発点を置く」「目的地を置く」を選んで床をクリックするとピンが立つ。
 以前は床の点を高さで色分けした図や、階ごとの間取り図に描き直していたが、
 実際の家と見比べる手がかりが無く、使えなかった(decisions.md 2026-11-24)。
-候補(名前, 幅, 奥行, 高さ, 分かれば重さ)を1行に1件ずつ書いて「判定する」を押すと、裏で掃引(1件あたり十数秒〜1分)を
+候補(名前, 幅, 奥行, 高さ, 分かれば重さ)を1行に1件ずつ書いて「判定する」を押すと、裏で掃引(1件あたり1〜3分)を
 回して、候補ごとの ○/△/× と理由を表で出す(scan_candidates と同じ判定)。
 表の「立体で見る」を押すと、同じ立体表示の中に、経路の線・一番狭い所での家具と
 運ぶ人・当たる所の印を重ね、そこへ視点を寄せる(scan_scene)。経路上の位置を
@@ -245,7 +245,7 @@ class App:
                     self.jobs[job] = {
                         "state": "running", "rows": list(shown),
                         "message": f"判定中 {len(shown)}/{len(items)} 件"
-                                   "(1件あたり十数秒〜1分)..."}
+                                   "(1件あたり1〜3分)..."}
 
                 def on_row(row):
                     shown.append(shown_row(row))
@@ -284,7 +284,7 @@ class App:
             with self.lock:
                 space = self._ensure_route(job, res["start"], res["goal"])
                 self.jobs[job] = {"state": "running",
-                                  "message": "立体表示を作っています(十数秒〜1分)..."}
+                                  "message": "立体表示を作っています(1〜3分)..."}
                 # 表と同じ向き・同じ重さで判定し直す(一括判定は姿勢を残していない)
                 with SC.furniture_dims(a, b, up), \
                         SC.carried_weight(row.get("weight_kg"), res["carried_by"]):
