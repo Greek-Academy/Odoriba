@@ -302,6 +302,9 @@ def judge_candidates(space, candidates, num_carriers=2, any_side=False, log=prin
                 else:
                     row = _summarize(space, result)
                     row.update(_weight_info(space, result, row, num_carriers))
+                    # 位置ごとの持ち方(poses)ごと残す。立体表示を計算し直さずに
+                    # 作るため(scan_picker)。JSON には書き出さない(_ で始まるキー)
+                    row["_result"] = result
             row["carried_as"] = dims
             if best is None or _rank(row) > _rank(best):
                 best = row
@@ -315,6 +318,11 @@ def judge_candidates(space, candidates, num_carriers=2, any_side=False, log=prin
         if on_row:
             on_row(row)
     return rows
+
+
+def public(row):
+    """書き出してよい値だけの行(_ で始まる内部用のキーを外す)。"""
+    return {k: v for k, v in row.items() if not k.startswith("_")}
 
 
 def shortage_text(row):
@@ -516,7 +524,7 @@ def main():
                        "carried_by": args.carried_by,
                        "load_limit_kg": dict(L.CARRIER_PRESETS),
                        "centerline_length": space.centerline.s_total,
-                       "notes": list(NOTES), "candidates": rows},
+                       "notes": list(NOTES), "candidates": [public(r) for r in rows]},
                       f, ensure_ascii=False, indent=1)
         print(f"\n{args.json} に書き出しました")
 
