@@ -115,18 +115,25 @@ def auto_seed(mesh, height=100.0, n=300, seed=0):
     return tuple(float(v) for v in cand[int(np.argmax(dist))])
 
 
-def seed_near(mesh, start_xyz):
-    """出発点の上で、スキャンの面から一番離れた点(塗りつぶしの起点)。
+# 出発点(床の上の1点)から塗りつぶしの起点を選ぶときの候補の置き方
+NEAR_XY = (-30.0, -15.0, 0.0, 15.0, 30.0)
+NEAR_Z = (60.0, 80.0, 100.0, 130.0, 160.0)
+NEAR_TRIES = 5          # 試す起点の数(別々の空間のかたまりの数)の上限
+COLUMN_Z = (40.0, 70.0, 100.0, 130.0, 160.0)   # 出発点の真上が空間に入ったかを見る高さ
 
-    起点を auto_seed で選ぶと、つながっていない小さな部屋に入って、そこに
-    しか置けなくなることがある。出発点が分かっているならその上から選ぶ。
-    """
+
+def near_candidates(start_xyz):
+    """出発点の上に並べた、塗りつぶしの起点の候補(n×3)。"""
     base = np.asarray(start_xyz, dtype=float)
-    offs = [(dx, dy, dz) for dx in (-30, 0, 30) for dy in (-30, 0, 30)
-            for dz in (80, 100, 130)]
-    cand = base + np.array(offs, dtype=float)
-    _, dist, _ = trimesh.proximity.closest_point(mesh, cand)
-    return tuple(float(v) for v in cand[int(np.argmax(dist))])
+    offs = [(dx, dy, dz) for dx in NEAR_XY for dy in NEAR_XY for dz in NEAR_Z]
+    return base + np.array(offs, dtype=float)
+
+
+def _touches_edge(vol):
+    """3Dの真偽値が格子の端の面に届いているか。自由空間が届いていれば、
+    半径 leak_r 以上の穴(撮れていない壁)から外へ漏れた可能性が高い。"""
+    return bool(vol[0].any() or vol[-1].any() or vol[:, 0].any()
+                or vol[:, -1].any() or vol[:, :, 0].any() or vol[:, :, -1].any())
 
 
 class ScanSpace:
@@ -134,10 +141,17 @@ class ScanSpace:
 
     mesh: trimesh.Trimesh(cm単位・Z-up。scan_ingest で整えたもの)
     start_xyz: 自由空間の中の1点(出発点の床から少し上など)。塗りつぶしの起点
+    near: start_xyz の代わりに出発点(床の上の1点)を渡すと、その上から起点を
+        選ぶ。距離場で壁から leak_r より離れた候補を、壁から遠い順に試し、
+        空間がスキャンの外へ漏れた起点や、出発点の真上が空間に入らない起点は
+        捨てて次へ進む。全部だめなら ValueError。選んだ起点は self.seed に残る
     """
 
-    def __init__(self, mesh, start_xyz, voxel=VOXEL, leak_r=LEAK_R,
-                 sample_spacing=SAMPLE_SPACING, seed=0, confine_to_floor=True):
+    def __init__(self, mesh, start_xyz=None, voxel=VOXEL, leak_r=LEAK_R,
+                 sample_spacing=SAMPLE_SPACING, seed=0, confine_to_floor=True,
+                 near=None):
+        if (start_xyz is None) == (near is None):
+            raise ValueError("start_xyz と near はどちらか一方だけを渡す")
         self.h = float(voxel)
         self.leak_r = float(leak_r)
         h = self.h
@@ -197,36 +211,21 @@ class ScanSpace:
         #     自由空間に入れる(面が格子点の中間にあると、面を含むボクセルの
         #     中心は面から最大1cm手前にずれるため。入れないと壁の手前1〜2cmが
         #     負になる)
-        start_v = self._voxel_index(start_xyz)
-        if unsigned[start_v] <= leak_r:
-            raise ValueError(f"出発点 {start_xyz} が壁から{leak_r:.0f}cm以内にある"
-                             f"(余裕{unsigned[start_v]:.1f}cm)。もっと空間の中央に置く")
+        # 中心部のかたまりと、面で区切られたかたまりは起点によらないので1回だけ作る
         core_lab, _ = nd.label(unsigned > leak_r)
-        core = core_lab == core_lab[start_v]
-        del core_lab
-        d_core = nd.distance_transform_edt(~core, sampling=h).astype(np.float32)
         open_lab, _ = nd.label(~surf)
-        cand = (d_core <= leak_r + h) & ((open_lab == open_lab[start_v]) | surf) & ~core
-        del open_lab
-        ci = np.nonzero(cand)
-        v = self.lo + np.column_stack(ci) * h
-        q = rep[rep_of[np.ravel_multi_index(tuple(ind[k][ci] for k in range(3)),
-                                            self.shape)]]
-        del ind
-        away = v - q
-        norm = np.linalg.norm(away, axis=1, keepdims=True)
-        away = away / np.maximum(norm, 1e-6)
-        probe = np.floor((v + away * 1.5 * h - self.lo) / h + 0.5).astype(np.int64)
-        probe = np.clip(probe, 0, np.array(self.shape) - 1)
-        ok = (d_core[tuple(probe.T)] < d_core[ci]) & (norm[:, 0] > 1e-6)
-        free = core.copy()
-        free[tuple(c[ok] for c in ci)] = True
-        del d_core, cand
-        # 自由空間がスキャン範囲(格子)の端まで届いた = 半径 leak_r 以上の穴から
-        # 外へ漏れた可能性が高い。撮れていない壁があるので撮り直しを促す
-        self.leaked = bool(free[0].any() or free[-1].any() or free[:, 0].any()
-                           or free[:, -1].any() or free[:, :, 0].any()
-                           or free[:, :, -1].any())
+        if near is None:
+            start_v = self._voxel_index(start_xyz)
+            if unsigned[start_v] <= leak_r:
+                raise ValueError(f"出発点 {start_xyz} が壁から{leak_r:.0f}cm以内にある"
+                                 f"(余裕{unsigned[start_v]:.1f}cm)。もっと空間の中央に置く")
+            free = self._flood(start_v, core_lab, open_lab, surf, rep, rep_of, ind)
+            self.seed = tuple(float(v) for v in start_xyz)
+        else:
+            free, self.seed = self._flood_near(near, unsigned, core_lab, open_lab,
+                                               surf, rep, rep_of, ind)
+        del core_lab, open_lab, ind
+        self.leaked = _touches_edge(free)
         if self.leaked:
             import warnings
             warnings.warn(f"自由空間がスキャン範囲の端まで届いた: 半径{leak_r:.0f}cm以上の"
@@ -249,6 +248,81 @@ class ScanSpace:
         up_surf[tuple(up_vox.T)] = True
         self._build_floors(up_surf)
         self.centerline = None
+
+    def _flood(self, start_v, core_lab, open_lab, surf, rep, rep_of, ind):
+        """起点のボクセル start_v から塗りつぶした自由空間(3Dの真偽値)。
+        やり方は __init__ の「3. 内側/外側」のコメントのとおり。"""
+        h, leak_r = self.h, self.leak_r
+        core = core_lab == core_lab[start_v]
+        d_core = nd.distance_transform_edt(~core, sampling=h).astype(np.float32)
+        cand = (d_core <= leak_r + h) & ((open_lab == open_lab[start_v]) | surf) & ~core
+        ci = np.nonzero(cand)
+        del cand
+        v = self.lo + np.column_stack(ci) * h
+        q = rep[rep_of[np.ravel_multi_index(tuple(ind[k][ci] for k in range(3)),
+                                            self.shape)]]
+        away = v - q
+        norm = np.linalg.norm(away, axis=1, keepdims=True)
+        away = away / np.maximum(norm, 1e-6)
+        probe = np.floor((v + away * 1.5 * h - self.lo) / h + 0.5).astype(np.int64)
+        probe = np.clip(probe, 0, np.array(self.shape) - 1)
+        ok = (d_core[tuple(probe.T)] < d_core[ci]) & (norm[:, 0] > 1e-6)
+        free = core
+        free[tuple(c[ok] for c in ci)] = True
+        return free
+
+    def _flood_near(self, near, unsigned, core_lab, open_lab, surf, rep, rep_of, ind):
+        """出発点 near の上から起点を選んで塗りつぶす。戻り値: (自由空間, 起点)。
+
+        メッシュからの距離で起点を選ぶと、撮れた床の範囲の境目(距離場では壁)
+        のすぐそばや、スキャンの外を選んでしまう(2026-12-01、廊下の端で
+        起点が壁際になって止まり、別の端では空間が外へ漏れて経路92cmになった)。
+        そこで距離場で選ぶ。壁から leak_r より離れた候補を遠い順に並べ、
+        かたまりごとに1回だけ塗りつぶして、次の両方を満たす最初のものを採る:
+          - 空間がスキャン範囲の端まで届いていない(外へ漏れていない)
+          - 出発点の真上(COLUMN_Z の高さ)のどこかが空間に入っている
+            (壁の向こうの部屋など、出発点とは別の空間を選んでいない)
+        """
+        near = np.asarray(near, dtype=float)
+        cand = near_candidates(near)
+        g = np.floor((cand - self.lo) / self.h + 0.5).astype(np.int64)
+        inside = np.all((g >= 0) & (g < np.array(self.shape)), axis=1)
+        cand, g = cand[inside], g[inside]
+        d = unsigned[tuple(g.T)]
+        good = d > self.leak_r
+        if not good.any():
+            raise ValueError(
+                f"出発点 {np.round(near, 0).tolist()} の上に、壁から{self.leak_r:.0f}cm"
+                "より離れた空間がない。出発点を通路の中央の床に置き直す")
+        order = np.flatnonzero(good)[np.argsort(-d[good])]
+        column = near + np.array([[0.0, 0.0, z] for z in COLUMN_Z])
+        col_v = np.floor((column - self.lo) / self.h + 0.5).astype(np.int64)
+        col_v = col_v[np.all((col_v >= 0) & (col_v < np.array(self.shape)), axis=1)]
+        tried, reasons = set(), []
+        for i in order:
+            lab = int(core_lab[tuple(g[i])])
+            if lab in tried:
+                continue
+            if len(tried) >= NEAR_TRIES:
+                break
+            tried.add(lab)
+            core = core_lab == lab
+            # 中心部が端に届いていれば、塗りつぶすまでもなく漏れている
+            if _touches_edge(core):
+                reasons.append("スキャンの外へ漏れた")
+                continue
+            free = self._flood(tuple(g[i]), core_lab, open_lab, surf, rep, rep_of, ind)
+            if _touches_edge(free):
+                reasons.append("スキャンの外へ漏れた")
+                continue
+            if len(col_v) == 0 or not free[tuple(col_v.T)].any():
+                reasons.append("出発点の真上が空間に入らなかった")
+                continue
+            return free, tuple(float(v) for v in cand[i])
+        raise ValueError(
+            f"出発点 {np.round(near, 0).tolist()} から空間を作れなかった"
+            f"(試した{len(tried)}か所: {'、'.join(reasons)})。出発点を通路の中央の床に"
+            "置き直す。それでもだめなら、出発点のまわりの壁・天井が撮れているかを確かめる")
 
     def _unsigned_field(self, surf, surf_lin, rep, with_index=True):
         """各格子点から一番近い面までの距離(符号なし)。
