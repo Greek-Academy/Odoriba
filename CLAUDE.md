@@ -53,13 +53,13 @@ feasible(q) = collisionFree(A(q)) ∧ ∃h : carriable(q, h)
 
 性能が足りなくなってから OMPL / FCL を検討する。それまでは自作で通す。
 
-### Phase 3 — Go でバックエンド
+### Phase 3 — Python でサーバー
 
-ジョブキュー・API・DB。計画は数秒〜数分かかるため**同期APIにしない**。Go は技術的必要ではなく戦略的選択（バックエンド志向のため）。Phase 1-2 で導入する理由はゼロ。
+API・ジョブキュー。計画は1件1〜3分かかるため**同期APIにしない**。計算と同じ Python で作る（Go は使わない。理由は `docs/decisions.md` 2026-12-01）。最初は同じ Wi‑Fi の PC をサーバーにし、合言葉のない要求は受け付けない（スキャンに撮った場所の位置情報が入っているため）。
 
-### Phase 4 — Swift でスキャン連携
+### Phase 4 — iPhone アプリ
 
-**何を取り込めばいいかが確定してから着手する。**
+計算はサーバーで動かし、アプリはスキャンを送って結果を受け取る。最初の版は、Scaniverse の共有で zip を受け取ってサーバーに送り、画面は今の `scan_picker` をアプリの中に表示する（WKWebView）。アプリの中で撮る形（ARKit）は、同じ階段で Scaniverse と精度を比べてから決める。
 
 ---
 
@@ -96,7 +96,7 @@ pip install numpy scipy trimesh open3d matplotlib
 - スキャナの自作（RoomPlanなど既存のコモディティを使う）
 - 持ち替えを含む計画（multi-modal planning）
 - 学習ベースのプランナー（正解データが存在しない）
-- Phase 1 で OMPL / Go / Swift を導入すること
+- Phase 1 で OMPL / Swift を導入すること
 - 配置シミュレーション機能（既存アプリが多数あり、解かれている問題）
 
 ---
