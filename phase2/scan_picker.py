@@ -26,20 +26,16 @@
 
 import argparse
 import atexit
-import json
 import shutil
 import tempfile
 import threading
 import traceback
 import uuid
-import webbrowser
-from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from urllib.parse import urlparse, parse_qs, quote, unquote
+from urllib.parse import quote
 
 import numpy as np
 
-import fetch_viewer
 import phase2_lstair as L
 import scan_candidates as SC
 import scan_plan as SP
@@ -197,7 +193,7 @@ class App:
         self.lock = threading.Lock()   # 中心線は ScanSpace に1つなので判定は1件ずつ
 
     def floor_json(self):
-        return {"scan": "/scan/" + quote(self.view["file"]),
+        return {"scan": "scan/" + quote(self.view["file"]),
                 "to_zup": self.view["to_zup"],
                 "carriers": self.num_carriers, "items": self.items_text,
                 "presets": [{"key": k, "label": f"{SC.PRESET_TEXT[k]}(1人{kg:.0f}kgまで)"}
@@ -726,7 +722,7 @@ function el(tag, text, cls) {
   return e;
 }
 let judged = null, busy = false;
-const LOST = 'サーバーと通信できませんでした(scan_picker.py が動いているか確かめてください)';
+const LOST = 'サーバーと通信できませんでした(サーバーが動いているか確かめてください)';
 // body があれば POST、無ければ GET。通信に失敗したら null を返す
 async function ask(path, body) {
   try {
@@ -762,12 +758,12 @@ async function view(i, name) {
   if (busy) { viewStatus('計算中です。終わってから押してください'); return; }
   busy = true;
   const lost = () => { busy = false; viewStatus(LOST); };
-  const r = await ask('/view', {job: judged, index: i});
+  const r = await ask('view', {job: judged, index: i});
   if (!r) { lost(); return; }
   if (r.error) { busy = false; viewStatus(r.error); return; }
   const t0 = Date.now();
   const poll = async () => {
-    const s = await ask('/status?job=' + r.job);
+    const s = await ask('status?job=' + r.job);
     if (!s) { lost(); return; }
     if (s.state === 'running') { viewStatus(name + ': ' + s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
     busy = false;
@@ -788,13 +784,13 @@ async function judge() {
   clearResult();
   const body = {start: pts.start, goal: pts.goal, items: document.getElementById('items').value,
     carried_by: document.getElementById('by').value};
-  const r = await ask('/judge', body);
+  const r = await ask('judge', body);
   if (!r) { status(LOST); return; }
   if (r.error) { status(r.error); return; }
   busy = true;
   const t0 = Date.now();
   const poll = async () => {
-    const s = await ask('/status?job=' + r.job);
+    const s = await ask('status?job=' + r.job);
     if (!s) { busy = false; status(LOST); return; }
     showRows(s.rows, s.state === 'done');
     if (s.state === 'running') { status(s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
@@ -807,7 +803,7 @@ async function judge() {
   poll();
 }
 function status(t) { document.getElementById('status').textContent = t; }
-fetch('/floor').then(r => r.json()).then(d => {
+fetch('floor').then(r => r.json()).then(d => {
   F = d;
   document.getElementById('items').value = d.items;
   const by = document.getElementById('by');
@@ -823,87 +819,6 @@ fetch('/floor').then(r => r.json()).then(d => {
 });
 </script></body></html>
 """
-
-
-def make_handler(app):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, fmt, *args):
-            pass
-
-        def _send(self, data, ctype, code=200):
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
-
-        def _file(self, folder, url_path, types):
-            """folder の直下にある、決めた種類のファイルだけを配る。"""
-            name = plain_name(unquote(url_path))
-            f = Path(folder) / name if name else None
-            ctype = types.get(f.suffix.lower()) if f else None
-            if ctype is None or not f.is_file():
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(f.stat().st_size))
-            self.end_headers()
-            with open(f, "rb") as src:
-                shutil.copyfileobj(src, self.wfile)
-
-        def _json(self, obj):
-            self._send(json.dumps(obj, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
-
-        def do_GET(self):
-            u = urlparse(self.path)
-            if u.path == "/":
-                self._send(PAGE.encode("utf-8"), "text/html; charset=utf-8")
-            elif u.path.startswith("/vendor/"):
-                self._file(fetch_viewer.VENDOR_DIR, u.path, VENDOR_TYPES)
-            elif u.path.startswith("/scan/"):
-                self._file(app.view["dir"], u.path, VIEW_TYPES)
-            elif u.path == "/floor":
-                self._json(app.floor_json())
-            elif u.path == "/status":
-                job = parse_qs(u.query).get("job", [""])[0]
-                self._json(app.jobs.get(job, {"state": "error", "message": "不明なジョブ"}))
-            else:
-                self.send_error(404)
-
-        def do_POST(self):
-            path = urlparse(self.path).path
-            if path not in ("/judge", "/view"):
-                self.send_error(404)
-                return
-            try:
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            except (TypeError, ValueError):
-                body = None
-            if not isinstance(body, dict):
-                self._json({"error": "要求が読めませんでした"})
-                return
-            if path == "/view":
-                job = body.get("job")
-                job, error = app.submit_view(job if isinstance(job, str) else None,
-                                             body.get("index"))
-                self._json({"error": error} if error else {"job": job})
-                return
-            items, error = read_candidates(str(body.get("items", "")))
-            carried_by = body.get("carried_by") or app.default_preset
-            if error is None and not (isinstance(carried_by, str)
-                                      and carried_by in L.CARRIER_PRESETS):
-                error = "誰が運ぶかの指定が正しくありません"
-            start, goal = read_point(body.get("start")), read_point(body.get("goal"))
-            if error is None and (start is None or goal is None):
-                error = "出発点と目的地の両方を置いてください"
-            if error:
-                self._json({"error": error})
-                return
-            self._json({"job": app.submit(start, goal, items, carried_by)})
-
-    return Handler
 
 
 def main():
@@ -938,18 +853,14 @@ def main():
             view = view_of_mesh(mesh)
     else:
         parser.error("mesh を指定する(または --route)")
-    if fetch_viewer.missing():
-        print("[picker] 立体表示の部品がありません。先に python fetch_viewer.py を実行してください")
     app = App(mesh, view, args.carriers, seed=args.seed, items_text=items_text)
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(app))
-    url = f"http://localhost:{args.port}"
-    print(f"[picker] {url} で起動しました(Ctrl+Cで終了)")
-    if not args.no_browser:
-        webbrowser.open(url)
-    try:
-        srv.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    # 受け口は scan_server と同じもの(スキャン1件を登録して開く)。この PC からだけ使う
+    import secrets
+    import scan_server
+    registry = scan_server.Registry(scan_server.DATA_DIR, args.carriers, items_text)
+    registry.add_app(app)
+    scan_server.serve(registry, secrets.token_urlsafe(12), args.port,
+                      open_browser=not args.no_browser)
 
 
 if __name__ == "__main__":
