@@ -53,13 +53,13 @@ feasible(q) = collisionFree(A(q)) ∧ ∃h : carriable(q, h)
 
 性能が足りなくなってから OMPL / FCL を検討する。それまでは自作で通す。
 
-### Phase 3 — Go でバックエンド
+### Phase 3 — Python でサーバー
 
-ジョブキュー・API・DB。計画は数秒〜数分かかるため**同期APIにしない**。Go は技術的必要ではなく戦略的選択（バックエンド志向のため）。Phase 1-2 で導入する理由はゼロ。
+API・ジョブキュー。計画は1件1〜3分かかるため**同期APIにしない**。計算と同じ Python で作る（Go は使わない。理由は `docs/decisions.md` 2026-12-01）。最初は同じ Wi‑Fi の PC をサーバーにし、合言葉のない要求は受け付けない（スキャンに撮った場所の位置情報が入っているため）。
 
-### Phase 4 — Swift でスキャン連携
+### Phase 4 — iPhone アプリ
 
-**何を取り込めばいいかが確定してから着手する。**
+計算はサーバーで動かし、アプリはスキャンを送って結果を受け取る。最初の版は、Scaniverse の共有で zip を受け取ってサーバーに送り、画面は今の `scan_picker` をアプリの中に表示する（WKWebView）。アプリの中で撮る形（ARKit）は、同じ階段で Scaniverse と精度を比べてから決める。
 
 ---
 
@@ -96,7 +96,7 @@ pip install numpy scipy trimesh open3d matplotlib
 - スキャナの自作（RoomPlanなど既存のコモディティを使う）
 - 持ち替えを含む計画（multi-modal planning）
 - 学習ベースのプランナー（正解データが存在しない）
-- Phase 1 で OMPL / Go / Swift を導入すること
+- Phase 1 で OMPL / Swift を導入すること
 - 配置シミュレーション機能（既存アプリが多数あり、解かれている問題）
 
 ---
@@ -138,7 +138,7 @@ pip install numpy scipy trimesh open3d matplotlib
 2. feature ブランチでコミットを積む
 3. `develop` にマージする（下記「PRについて」参照）
 4. リリース時は `develop` を `main` に直接マージし、`vX.Y.Z` のタグを打つ
-5. **マージ後もブランチは削除せず残す。** 後から見返せるように、feature/hotfix ブランチは merge 後も削除しない（リモート・ローカルとも）
+5. **マージ後はブランチを削除する。** feature/hotfix ブランチは merge して push したら、リモート・ローカルとも削除する（`git branch -d <名前>` と `git push origin --delete <名前>`）。`--no-ff` のマージコミットが残るので、後から見返すときは `git log --merges develop` を使う。未マージのブランチは削除しない
 
 ## PRについて
 
@@ -159,3 +159,17 @@ pip install numpy scipy trimesh open3d matplotlib
 # 大きいバイナリの扱い
 
 `docs/assets/` 以下（画像・GIF・プレゼン資料 `.pptx` など）は git 管理しない。`.gitignore` で除外し、ローカルの作業ファイルとしてのみ保持する。
+
+---
+
+# 業者・個人の情報の扱い
+
+**このリポジトリは公開（ポートフォリオを兼ねる）。業者や個人が特定できる情報は置かない。**
+
+- 書かないもの: ヒアリング先の業者名・担当者名・連絡先、送信状況、返信の内容、送った文面、自分の連絡先
+- 書かない場所: ファイルだけでなく、**コミットメッセージ・ブランチ名・マージコミットのメッセージ**も同じ
+- 置き場所: リポジトリ外の Obsidian（`Alpha+ Project/業者へのヒアリング/`）。`docs/interview-*` は `.gitignore` で除外している
+- リポジトリに書いてよいのは、名前を出さない学びだけ（例: 「ピアノ運送の専門業者に一律の数値を聞くと断られた」）
+- 公開されている資料の引用（家具店の搬入基準、料金ページのURLなど）は対象外
+
+理由: 依頼文で「御社名を外に出すことはありません」と約束している（`docs/decisions.md` 2026-11-16）。
