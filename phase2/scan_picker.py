@@ -242,6 +242,9 @@ class App:
             with self.lock:
                 space = self._ensure_route(job, start, goal)
                 shown = []
+                # 判定の途中でも、終わった候補は立体で見られるように先に置く
+                res = self.results[job] = {"rows": [], "start": start, "goal": goal,
+                                           "carried_by": carried_by}
 
                 def progress():
                     # 状態は丸ごと差し替える(問い合わせ側が読んでいる途中で変えない)
@@ -251,16 +254,23 @@ class App:
                                    "(1件あたり1〜3分)..."}
 
                 def on_row(row):
+                    # 立体表示の形は、持ち方が残っている今のうちに作る(同じ lock の
+                    # 中なので、家具の寸法の差し替えが他の判定と混ざらない)
+                    result = row.pop("_result", None)
+                    if result is not None and can_view(row):
+                        try:
+                            row["_scene"] = self._scene(space, row, result, carried_by)
+                        except Exception:
+                            traceback.print_exc()   # 作れなければ、見るときに計算し直す
+                    res["rows"].append(row)
                     shown.append(shown_row(row))
                     progress()
 
                 progress()
-                rows = SC.judge_candidates(space, items, num_carriers=self.num_carriers,
-                                           carried_by=carried_by, log=lambda *_: None,
-                                           on_row=on_row)
+                SC.judge_candidates(space, items, num_carriers=self.num_carriers,
+                                    carried_by=carried_by, log=lambda *_: None,
+                                    on_row=on_row)
                 length = space.centerline.s_total
-            self.results[job] = {"rows": rows, "start": start, "goal": goal,
-                                 "carried_by": carried_by}
             self.jobs[job] = {"state": "done", "rows": shown, "length": length}
         except Exception as e:
             traceback.print_exc()
@@ -275,35 +285,46 @@ class App:
         if not can_view(res["rows"][index]):
             return None, "この候補は立体で見せられません"
         job = uuid.uuid4().hex[:8]
+        scene = res["rows"][index].get("_scene")
+        if scene is not None:
+            self.jobs[job] = {"state": "done", "scene": scene}
+            return job, None
         self.jobs[job] = {"state": "running", "message": "順番を待っています..."}
         threading.Thread(target=self._run_view, args=(job, res, res["rows"][index]),
                          daemon=True).start()
         return job, None
 
+    def _scene(self, space, row, result, carried_by):
+        """判定の結果(位置ごとの持ち方を含む)を、立体表示に重ねる形にする。
+        lock の中で呼ぶ(家具の寸法をモジュールの変数で差し替えるため)。"""
+        a, b, up = row["carried_as"]
+        with SC.furniture_dims(a, b, up), SC.carried_weight(row.get("weight_kg"), carried_by):
+            # 寄る位置は、表の判定を決めた位置にそろえる(余裕が一番小さい
+            # 位置とは違うことがある)
+            scene = SCN.result_scene(space, result, self.num_carriers,
+                                     np.linalg.inv(np.array(self.view["to_zup"])),
+                                     focus_s=row["s"], no_pose=bool(row["no_pose_s"]))
+        parts = SC.row_parts(row)
+        c = row["capacity_cm"]
+        scene.update(name=row["name"], size=parts["size"], reason=parts["reason"],
+                     ok=bool(not row["no_pose_s"] and c is not None and c >= 0),
+                     furniture_only=margin_text(scene["furniture_only_cm"]))
+        return scene
+
     def _run_view(self, job, res, row):
+        """持ち方が残っていない候補(場面を作れなかったもの)を、判定し直して見せる。"""
         try:
             a, b, up = row["carried_as"]
             with self.lock:
                 space = self._ensure_route(job, res["start"], res["goal"])
                 self.jobs[job] = {"state": "running",
                                   "message": "立体表示を作っています(1〜3分)..."}
-                # 表と同じ向き・同じ重さで判定し直す(一括判定は姿勢を残していない)
-                with SC.furniture_dims(a, b, up), \
-                        SC.carried_weight(row.get("weight_kg"), res["carried_by"]):
+                with SC.furniture_dims(a, b, up),                         SC.carried_weight(row.get("weight_kg"), res["carried_by"]):
                     # tilt_detail なしだと、重さで決まる上限の傾きも試すので、
                     # 表より少し甘い値が出る。表と同じ傾きの格子で判定する
                     result = SP.judge(space, num_carriers=self.num_carriers, rrt=False,
                                       tilt_detail=True, log=lambda *_: None)
-                    # 寄る位置は、表の判定を決めた位置にそろえる(余裕が一番小さい
-                    # 位置とは違うことがある)
-                    scene = SCN.result_scene(space, result, self.num_carriers,
-                                             np.linalg.inv(np.array(self.view["to_zup"])),
-                                             focus_s=row["s"], no_pose=bool(row["no_pose_s"]))
-            parts = SC.row_parts(row)
-            c = row["capacity_cm"]
-            scene.update(name=row["name"], size=parts["size"], reason=parts["reason"],
-                         ok=bool(not row["no_pose_s"] and c is not None and c >= 0),
-                         furniture_only=margin_text(scene["furniture_only_cm"]))
+                scene = self._scene(space, row, result, res["carried_by"])
             self.jobs[job] = {"state": "done", "scene": scene}
         except Exception as e:
             traceback.print_exc()
