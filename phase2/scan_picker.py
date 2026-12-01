@@ -9,19 +9,21 @@
 
 初回だけ、立体表示の部品を取ってくる: python fetch_viewer.py
 
-ブラウザに、スキャンがそのまま立体で出る(写真つき。Babylon.js)。ドラッグで
-回し、「出発点を置く」「目的地を置く」を選んで床をクリックするとピンが立つ。
+画面はスマホの縦画面向けに、場面ごとに切り替わる(decisions.md 2026-12-01)。
+PC のブラウザでも同じ画面で使える。スキャンはそのまま立体で出る(写真つき。Babylon.js)。
+  ① ピンを立てる: 立体表示を画面いっぱいに出し、「出発点／目的地」を選んで床を
+     タップ(クリック)するとピンが立つ。1本指で回す、2本指で動かす・つまんで寄る
+  ② 家具を書く: 家具を1件ずつのカード(名前, 幅, 奥行, 高さ, 分かれば重さ)で書いて
+     「判定する」。裏で掃引(1件あたり1〜3分)を回す(scan_candidates と同じ判定)
+  ③ 結果: 終わった順に ○/△/× と理由が並ぶ。行をタップすると、上の立体表示に
+     経路の線・一番厳しい所での家具と運ぶ人・当たる所の印が重なる(scan_scene)。
+     その形は判定のときに作っておくので待たない。「▶ 運んでみる」で運ばれていく様子
 以前は床の点を高さで色分けした図や、階ごとの間取り図に描き直していたが、
 実際の家と見比べる手がかりが無く、使えなかった(decisions.md 2026-11-24)。
-候補(名前, 幅, 奥行, 高さ, 分かれば重さ)を1行に1件ずつ書いて「判定する」を押すと、裏で掃引(1件あたり1〜3分)を
-回して、候補ごとの ○/△/× と理由を表で出す(scan_candidates と同じ判定)。
-表の「立体で見る」を押すと、同じ立体表示の中に、経路の線・一番狭い所での家具と
-運ぶ人・当たる所の印を重ね、そこへ視点を寄せる(scan_scene)。経路上の位置を
-動かして、家具が運ばれていく様子も見られる。
 
 計算は時間がかかるので、要求を受けたらすぐ返し(ジョブ番号)、ブラウザが
 進み具合を問い合わせる形にしている(同期APIにしない、という方針どおり)。
-標準ライブラリの http.server だけで動く。
+受け口は scan_server(標準ライブラリの http.server だけで動く)。
 """
 
 import argparse
@@ -332,70 +334,130 @@ class App:
 
 
 PAGE = """<!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><title>Odoriba: 出発点と目的地を置く</title>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Odoriba</title>
 <script src="/vendor/babylon.js"></script>
 <script src="/vendor/babylonjs.loaders.min.js"></script>
 <style>
- body { font-family: sans-serif; margin: 16px; color: #333; }
- button { font-size: 15px; padding: 6px 14px; margin-right: 6px; }
- button.on { background: #2c6fbb; color: white; }
- #status { margin: 10px 0; font-weight: bold; }
- .note { color: #666; font-size: 13px; }
- .row { margin: 8px 0; }
- textarea { width: 420px; height: 110px; font-size: 14px; vertical-align: top; }
- select { font-size: 15px; }
- table { border-collapse: collapse; margin: 8px 0; }
- th, td { border: 1px solid #ccc; padding: 5px 10px; text-align: left; font-size: 15px; }
- th { background: #f3f3f3; }
- td.mark { font-size: 22px; text-align: center; font-weight: bold; }
- tr.ok td.mark { color: #27ae60; } tr.close td.mark { color: #d68910; }
- tr.ng td.mark { color: #c0392b; } tr.unknown td.mark { color: #888; }
- #notes { display: none; }
- #view { width: 100%; height: 600px; border: 1px solid #ccc; outline: none; touch-action: none; display: block; }
- #stage { position: relative; overflow: hidden; }
+ * { box-sizing: border-box; }
+ html, body { margin: 0; height: 100%; }
+ body { font-family: -apple-system, "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif; color: #333;
+        display: flex; flex-direction: column; height: 100vh; height: 100dvh; overflow: hidden;
+        -webkit-text-size-adjust: 100%; }
+ button, input, select { font: inherit; }
+ header { display: flex; align-items: center; justify-content: space-between; background: #fff;
+          padding: 6px 14px; padding-top: max(6px, env(safe-area-inset-top)); border-bottom: 1px solid #eee; }
+ header button.back { color: #2c6fbb; font-size: 16px; min-width: 76px; background: none; border: 0;
+                      padding: 8px 0; text-align: left; }
+ header .title { font-weight: bold; font-size: 17px; }
+ header .step { color: #888; font-size: 13px; min-width: 76px; text-align: right; }
+ #stage { position: relative; overflow: hidden; background: #f2f2f2; flex: 0 0 45%; }
+ body.s1 #stage { flex: 1 1 auto; }
+ #view { width: 100%; height: 100%; display: block; outline: none; touch-action: none; }
+ #info { position: absolute; left: 8px; top: 8px; max-width: calc(100% - 16px); font-size: 12px; color: #fff;
+         background: rgba(0,0,0,0.55); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
  #tag { position: absolute; display: none; transform: translate(-50%, -140%); pointer-events: none;
         background: rgba(255,255,255,0.93); border: 2px solid #c0392b; border-radius: 6px;
-        padding: 4px 10px; font-weight: bold; font-size: 15px; white-space: nowrap; }
+        padding: 3px 8px; font-weight: bold; font-size: 13px; white-space: nowrap; }
  #tag.ok { border-color: #27ae60; }
- #play { display: none; background: #f6f8fa; border: 1px solid #ccc; padding: 8px 10px; }
- #pos { width: 420px; vertical-align: middle; }
- #cut { width: 320px; vertical-align: middle; }
-</style></head><body>
-<h2>1. 出発点と目的地のピンを床に立てる</h2>
-<div class="row">
- <button id="mStart" class="on" onclick="setMode('start')">● 出発点を置く</button>
- <button id="mGoal" onclick="setMode('goal')">■ 目的地を置く</button>
-</div>
-<div class="note" id="info"></div>
-<div id="stage"><canvas id="view"></canvas><div id="tag"></div></div>
-<div class="row" id="play">
- <div id="headline" style="font-weight: bold"></div>
- <div class="row">
-  <button id="playBtn" onclick="togglePlay()">▶ 運んでみる</button>
-  <button onclick="goWorst()">一番厳しい所へ</button>
-  <input id="pos" type="range" min="0" max="0" step="0.02" value="0">
-  <span id="posText"></span>
-  <button onclick="clearResult()">重ねた結果を消す</button>
+ .panel { display: none; flex: 1 1 auto; overflow-y: auto; padding: 12px 16px;
+          padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+ body.s2 #p2, body.s3 #p3 { display: block; }
+ body.s2 #info, body.s3 #info { display: none; }   /* 操作の説明はピンを立てる画面だけ */
+ /* ① は立体表示の上に重ねる */
+ #p1 { display: none; position: absolute; left: 10px; right: 10px; bottom: max(10px, env(safe-area-inset-bottom));
+       background: rgba(255,255,255,0.95); border-radius: 14px; padding: 10px 12px;
+       box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
+ body.s1 #p1 { display: block; }
+ .seg { display: flex; background: #eee; border-radius: 10px; padding: 3px; gap: 3px; }
+ .seg button { flex: 1; border: 0; background: none; padding: 9px 0; border-radius: 8px; font-size: 15px; }
+ .seg button.on { background: #2c6fbb; color: #fff; font-weight: bold; }
+ .small { font-size: 13px; color: #555; margin: 6px 0; }
+ .muted { font-size: 12px; color: #888; }
+ details summary { color: #2c6fbb; font-size: 13px; cursor: pointer; margin: 4px 0; }
+ input[type=range] { width: 100%; }
+ .main { display: block; width: 100%; border: 0; border-radius: 12px; padding: 13px; margin-top: 8px;
+         background: #2c6fbb; color: #fff; font-size: 16px; font-weight: bold; }
+ .main:disabled { background: #b8c9dd; }
+ .card { border: 1px solid #ddd; border-radius: 12px; padding: 8px 10px; margin-bottom: 8px; }
+ .card .top { display: flex; gap: 8px; align-items: center; }
+ .card .top input { flex: 1; font-weight: bold; }
+ .card .top button { border: 0; background: none; color: #c0392b; font-size: 14px; padding: 6px 2px; }
+ .card .dims { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 6px; }
+ .card label { font-size: 11px; color: #777; display: block; }
+ .card input { width: 100%; border: 1px solid #ccc; border-radius: 8px; padding: 7px 8px; font-size: 16px; }
+ .add { display: block; width: 100%; border: 1px dashed #2c6fbb; color: #2c6fbb; background: none;
+        border-radius: 12px; padding: 11px; font-size: 15px; }
+ .who { display: flex; justify-content: space-between; align-items: center; margin: 12px 0 4px; font-size: 14px; }
+ .who select { font-size: 15px; padding: 5px; border-radius: 8px; max-width: 60%; }
+ .err { color: #c0392b; font-size: 14px; margin: 6px 0; }
+ #status { font-size: 14px; font-weight: bold; margin: 2px 0 8px; }
+ .res { border: 1px solid #ddd; border-radius: 12px; padding: 8px 10px; margin-bottom: 8px;
+        display: flex; gap: 10px; align-items: flex-start; }
+ .res.tap { cursor: pointer; }
+ .res.sel { border: 2px solid #2c6fbb; background: #f3f8fd; }
+ .res .mark { font-size: 24px; font-weight: bold; width: 26px; text-align: center; line-height: 1.1; flex: none; }
+ .res.ok .mark { color: #27ae60; } .res.close .mark { color: #d68910; }
+ .res.ng .mark { color: #c0392b; } .res.unknown .mark, .res.wait .mark { color: #aaa; }
+ .res .t { font-size: 15px; font-weight: bold; }
+ .res .r { font-size: 13px; color: #444; }
+ .res .k { font-size: 12px; color: #777; }
+ #play { display: none; background: #f6f8fa; border-radius: 12px; padding: 8px 10px; margin-bottom: 10px; }
+ #headline { font-size: 13px; font-weight: bold; }
+ #play .btns { display: flex; gap: 6px; margin: 6px 0; }
+ #play .btns button { flex: 1; border: 1px solid #2c6fbb; color: #2c6fbb; background: #fff; border-radius: 10px;
+                      padding: 8px 4px; font-size: 14px; }
+ #play .btns button.go { background: #2c6fbb; color: #fff; }
+ #posText { font-size: 13px; }
+ #notes ul { margin: 4px 0; padding-left: 18px; font-size: 12px; color: #555; }
+</style></head><body class="s1">
+<header>
+ <button class="back" id="back" onclick="goBack()"></button>
+ <div class="title" id="title"></div>
+ <div class="step" id="step"></div>
+</header>
+<div id="stage">
+ <canvas id="view"></canvas><div id="tag"></div><div id="info"></div>
+ <div id="p1">
+  <div class="seg">
+   <button id="mStart" class="on" onclick="setMode('start')">● 出発点</button>
+   <button id="mGoal" onclick="setMode('goal')">■ 目的地</button>
+  </div>
+  <div class="small" id="placed"></div>
+  <details><summary>上の階に隠れて見えないとき: 高さで隠す</summary>
+   <input id="cut" type="range" min="0" max="1000" value="1000">
+   <div class="muted" id="cutText">隠していない</div>
+  </details>
+  <button class="main" id="next1" onclick="go(2)" disabled>次へ: 家具を書く</button>
  </div>
- <div class="note">線の色: 緑=余裕あり / 黄=5cm未満 / 赤=足りない / 紫=持てる姿勢が無い・手が届かない。「一番厳しい所」は表の判定を決めた位置。家具と人は、各位置で試した中で一番余裕のある姿勢。位置(15cmごと)の間は、動きが見やすいよう形をなめらかにつないでいるだけで、その途中で引っかからないかは確かめていない</div>
 </div>
-<div class="row">この高さから上を隠す: <input id="cut" type="range" min="0" max="1000" value="1000">
- <span class="note" id="cutText">隠していない</span>
- <span class="note">(2階の床で1階が見えないときに下げる)</span>
+<div class="panel" id="p2">
+ <div id="cards"></div>
+ <button class="add" onclick="addCard()">＋ 家具を足す</button>
+ <div class="who"><span>重さを書いた家具を運ぶのは</span><select id="by"></select></div>
+ <div class="err" id="err2"></div>
+ <button class="main" id="judgeBtn" onclick="judge()">判定する</button>
+ <div class="muted">幅・奥行・高さは cm。重さ(kg)は分かれば書く(書くと、その重さで傾けられる角度まで判定する)</div>
 </div>
-<div class="row" id="placed"></div>
-<h2>2. 運びたい家具の候補を書く</h2>
-<div class="row">
- <textarea id="items"></textarea>
- <span class="note">1行に1件: 名前, 幅, 奥行, 高さ(cm)。重さ(kg)が分かれば5つ目に書く</span>
+<div class="panel" id="p3">
+ <div id="play">
+  <div id="headline"></div>
+  <div class="btns">
+   <button class="go" id="playBtn" onclick="togglePlay()">▶ 運んでみる</button>
+   <button onclick="goWorst()">一番厳しい所へ</button>
+  </div>
+  <input id="pos" type="range" min="0" max="0" step="0.02" value="0">
+  <div id="posText"></div>
+  <details><summary>線の色と、表示の見方</summary>
+   <div class="muted">緑=余裕あり / 黄=5cm未満 / 赤=足りない / 紫=持てる姿勢が無い・手が届かない。「一番厳しい所」は判定を決めた位置。家具と人は、各位置で試した中で一番余裕のある持ち方。位置(15cmごと)の間は、動きが見やすいよう形をなめらかにつないでいるだけで、その途中で引っかからないかは確かめていない</div>
+  </details>
+ </div>
+ <div id="status"></div>
+ <div id="list"></div>
+ <div class="err" id="viewStatus"></div>
+ <details id="notes" style="display: none"><summary>判定の注意</summary></details>
 </div>
-<div class="row">重さを書いた候補を運ぶのは: <select id="by"></select>
- <button onclick="judge()">判定する</button>
-</div>
-<div id="status"></div>
-<table id="rows"></table>
-<div id="viewStatus" class="row"></div>
-<div class="note" id="notes"></div>
 <script>
 let F = null, mode = 'start', pts = {start: null, goal: null};
 let scene = null, engine = null, cam = null, bounds = null, unit = 1, pins = {start: null, goal: null};
@@ -421,6 +483,7 @@ function showPlaced(msg) {
   const where = ['start', 'goal'].map(k => NAMES[k] + ': ' +
     (pts[k] ? '置いた(高さ ' + Math.round(pts[k][2]) + 'cm)' : 'まだ置いていない'));
   document.getElementById('placed').textContent = (msg ? msg + ' / ' : '') + where.join(' / ');
+  document.getElementById('next1').disabled = !(pts.start && pts.goal);
 }
 function putPin(k, p) {
   if (pins[k]) pins[k].dispose(false, true);   // 材質も一緒に消す(置き直すたびに溜めない)
@@ -482,8 +545,8 @@ function pickVisible(x, y) {
 }
 function onTap(x, y) {
   const hit = pickVisible(x, y);
-  if (!hit) { showPlaced('何もない所です。床の上をクリックしてください'); return; }
-  if (upOf(hit.normal) < 0.7) { showPlaced('そこは壁か天井です。床の上をクリックしてください'); return; }
+  if (!hit) { showPlaced('何もない所です。床の上をタップしてください'); return; }
+  if (upOf(hit.normal) < 0.7) { showPlaced('そこは壁か天井です。床の上をタップしてください'); return; }
   pts[mode] = toZup(hit.point).map(v => Math.round(v * 10) / 10);
   putPin(mode, hit.point);
   if (mode === 'start') setMode('goal');
@@ -499,7 +562,7 @@ function setCut() {
 async function startView() {
   const info = document.getElementById('info');
   if (typeof BABYLON === 'undefined') {
-    info.textContent = '立体表示の部品がありません。phase2 で「python fetch_viewer.py」を一度実行してから、scan_picker を立て直してください';
+    info.textContent = '立体表示の部品がありません。phase2 で「python fetch_viewer.py」を一度実行してから、サーバーを立て直してください';
     return;
   }
   const canvas = document.getElementById('view');
@@ -556,6 +619,7 @@ async function startView() {
   cam.lowerRadiusLimit = size / 200; cam.upperRadiusLimit = size * 5;
   cam.wheelDeltaPercentage = 0.03;
   cam.panningSensibility = 2000 / size;
+  cam.pinchDeltaPercentage = 0.01;   // 2本指でつまむ量に比例して寄る(スキャンの大きさによらない)
   cam.attachControl(canvas, true);
   // 回すためのドラッグでは置かない(動かさずに離したときだけ置く)
   scene.onPointerObservable.add(pi => {
@@ -565,8 +629,11 @@ async function startView() {
   engine.runRenderLoop(() => { stepPlay(); scene.render(); placeTag(); });
   document.getElementById('pos').oninput = ev => { stopPlay(); showAt(+ev.target.value); follow(1); };
   window.addEventListener('resize', () => engine.resize());
-  info.textContent = '運ぶ人 ' + F.carriers + '人 / 左ドラッグで回す、右ドラッグで動かす、ホイールで寄る・引く。床をクリックするとピンが立つ' +
-    ' (読み込み ' + ((Date.now() - t0) / 1000).toFixed(1) + '秒)';
+  const touch = 'ontouchstart' in window;
+  info.textContent = (touch ? '1本指で回す・2本指で動かす/つまんで寄る。床をタップするとピン'
+                            : 'ドラッグで回す・右ドラッグで動かす・ホイールで寄る。床をクリックするとピン') +
+    ' (運ぶ人 ' + F.carriers + '人)';
+  console.log('scan loaded in ' + ((Date.now() - t0) / 1000).toFixed(1) + 's');
   showPlaced();
 }
 // ---- 判定の結果を、同じ立体表示に重ねる ----
@@ -691,7 +758,6 @@ function goWorst() {
   cam.setTarget(R.mark.position.clone());
   cam.radius = 420 / unit;
   cam.beta = Math.min(cam.beta, 1.05);
-  document.getElementById('view').scrollIntoView({behavior: 'smooth', block: 'center'});
 }
 function stopPlay() {
   if (R) R.playing = false;
@@ -742,7 +808,85 @@ function el(tag, text, cls) {
   if (cls) e.className = cls;
   return e;
 }
-let judged = null, busy = false;
+// ---- 画面の切り替え(① ピン → ② 家具 → ③ 結果) ----
+const SCREENS = {
+  1: {title: '出発点と目的地', back: ''},
+  2: {title: '運びたい家具', back: '‹ ピン'},
+  3: {title: '結果', back: '‹ 家具'},
+};
+let screen = 1;
+function go(n) {
+  screen = n;
+  document.body.className = 's' + n;
+  document.getElementById('title').textContent = SCREENS[n].title;
+  document.getElementById('back').textContent = SCREENS[n].back;
+  document.getElementById('step').textContent = n + ' / 3';
+  // 立体表示の大きさが変わるので、描く大きさを合わせ直す
+  requestAnimationFrame(() => { if (engine) engine.resize(); });
+}
+function goBack() { if (screen > 1) go(screen - 1); }
+// ---- ② 家具のカード ----
+const DIM_FIELDS = [['w', '幅'], ['d', '奥行'], ['h', '高さ'], ['kg', '重さkg']];
+function addCard(v) {
+  v = v || {};
+  const card = el('div', undefined, 'card');
+  const top = el('div', undefined, 'top');
+  const name = el('input');
+  name.placeholder = '名前(例: ソファ)'; name.value = v.name || ''; name.dataset.k = 'name';
+  const del = el('button', '削除');
+  del.onclick = () => { card.remove(); updateEstimate(); };
+  top.append(name, del);
+  const dims = el('div', undefined, 'dims');
+  for (const [k, label] of DIM_FIELDS) {
+    const box = el('div');
+    const i = el('input');
+    i.inputMode = 'decimal'; i.dataset.k = k; i.value = v[k] || '';
+    i.placeholder = k === 'kg' ? '任意' : 'cm';
+    box.append(el('label', label), i);
+    dims.appendChild(box);
+  }
+  card.append(top, dims);
+  document.getElementById('cards').appendChild(card);
+  card.querySelectorAll('input').forEach(i => i.oninput = updateEstimate);
+  updateEstimate();
+  if (!v.name) name.focus();
+}
+// 入力欄の初期値(「名前, 幅, 奥行, 高さ[, 重さ]」の行)をカードにする
+function cardsFromText(text) {
+  for (const line of text.split('\\n')) {
+    const p = line.split(/[,、，]/).map(s => s.trim());
+    if (!p[0]) continue;
+    addCard({name: p[0], w: p[1], d: p[2], h: p[3], kg: p[4]});
+  }
+}
+function cardValues() {
+  return [...document.querySelectorAll('#cards .card')].map(c => {
+    const v = {};
+    c.querySelectorAll('input').forEach(i => v[i.dataset.k] = i.value.trim());
+    return v;
+  }).filter(v => v.name || v.w || v.d || v.h || v.kg);
+}
+// サーバーに送る形(1行1件の文字列)にする。足りない欄があればエラー文を返す
+function itemsText() {
+  const vs = cardValues();
+  if (!vs.length) return {error: '家具を1件以上書いてください'};
+  const lines = [];
+  for (let n = 0; n < vs.length; n++) {
+    const v = vs[n], label = v.name || (n + 1) + '件目';
+    if (!v.name) return {error: (n + 1) + '件目に名前を書いてください'};
+    if (!v.w || !v.d || !v.h) return {error: label + ': 幅・奥行・高さを書いてください'};
+    if (/[,、，]/.test(v.name)) return {error: label + ': 名前に「,」は使えません'};
+    lines.push([v.name, v.w, v.d, v.h].concat(v.kg ? [v.kg] : []).join(', '));
+  }
+  return {text: lines.join('\\n'), names: vs.map(v => v.name)};
+}
+function updateEstimate() {
+  const n = cardValues().length;
+  document.getElementById('judgeBtn').textContent = n ?
+    '判定する(' + n + '件で約' + Math.max(1, Math.round(n * 1.5)) + '〜' + n * 3 + '分)' : '判定する';
+}
+// ---- ③ 判定と結果 ----
+let judged = null, judging = false, viewing = false, names = [], selected = -1, audio = null;
 const LOST = 'サーバーと通信できませんでした(サーバーが動いているか確かめてください)';
 // body があれば POST、無ければ GET。通信に失敗したら null を返す
 async function ask(path, body) {
@@ -751,91 +895,117 @@ async function ask(path, body) {
     return await r.json();
   } catch (e) { return null; }
 }
-function showRows(rows, done) {
-  const t = document.getElementById('rows');
-  t.replaceChildren();
-  if (!rows || !rows.length) return;
-  const head = el('tr');
-  for (const h of ['', '候補', '大きさ', '結果', '補足', '']) head.appendChild(el('th', h));
-  t.appendChild(head);
-  rows.forEach((r, i) => {
-    const tr = el('tr', undefined, r.verdict);
-    tr.appendChild(el('td', r.mark, 'mark'));
-    tr.appendChild(el('td', r.name));
-    tr.appendChild(el('td', r.size));
-    tr.appendChild(el('td', r.reason));
-    tr.appendChild(el('td', r.extras.join(' / ')));
-    const td = el('td');
-    if (done && r.can_view) {
-      const b = el('button', '立体で見る');
-      b.onclick = () => view(i, r.name);
-      td.appendChild(b);
+function status(t) { document.getElementById('status').textContent = t; }
+function viewStatus(t) { document.getElementById('viewStatus').textContent = t; }
+// 結果の一覧。終わっていない家具は「判定中」「順番待ち」の行で出す
+function showList(rows, running) {
+  const list = document.getElementById('list');
+  list.replaceChildren();
+  names.forEach((name, i) => {
+    const r = rows[i];
+    const card = el('div', undefined, 'res ' + (r ? r.verdict : 'wait'));
+    const text = el('div');
+    if (r) {
+      card.appendChild(el('div', r.mark, 'mark'));
+      text.append(el('div', r.name + ' ' + r.size, 't'), el('div', r.reason, 'r'));
+      if (r.extras.length) text.appendChild(el('div', r.extras.join(' / '), 'k'));
+      if (r.can_view) { card.classList.add('tap'); card.onclick = () => view(i); }
+    } else {
+      card.appendChild(el('div', '…', 'mark'));
+      text.append(el('div', name, 't'),
+                  el('div', running && i === rows.length ? '判定中...' : '順番待ち', 'r'));
     }
-    tr.appendChild(td);
-    t.appendChild(tr);
+    if (i === selected) card.classList.add('sel');
+    card.appendChild(text);
+    list.appendChild(card);
   });
 }
-async function view(i, name) {
-  if (busy) { viewStatus('計算中です。終わってから押してください'); return; }
-  busy = true;
-  const lost = () => { busy = false; viewStatus(LOST); };
+async function judge() {
+  const it = itemsText();
+  document.getElementById('err2').textContent = it.error || '';
+  if (it.error) return;
+  if (!pts.start || !pts.goal) { document.getElementById('err2').textContent = '出発点と目的地の両方を置いてください'; go(1); return; }
+  if (judging) { go(3); return; }
+  // 終わった音を鳴らすための準備(iPhone は、押したときに用意しないと鳴らない)
+  try { audio = audio || new (window.AudioContext || window.webkitAudioContext)(); audio.resume(); } catch (e) {}
+  const r = await ask('judge', {start: pts.start, goal: pts.goal, items: it.text,
+                                carried_by: document.getElementById('by').value});
+  if (!r) { document.getElementById('err2').textContent = LOST; return; }
+  if (r.error) { document.getElementById('err2').textContent = r.error; return; }
+  judged = r.job; judging = true; names = it.names; selected = -1;
+  clearResult();
+  viewStatus('');
+  document.getElementById('notes').style.display = 'none';
+  go(3);
+  showList([], true);
+  const t0 = Date.now();
+  const poll = async () => {
+    const s = await ask('status?job=' + r.job);
+    if (!s) { judging = false; status(LOST); return; }
+    showList(s.rows || [], s.state === 'running');
+    if (s.state === 'running') {
+      status(s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒');
+      setTimeout(poll, 1000);
+      return;
+    }
+    judging = false;
+    if (s.state === 'error') { status('判定できませんでした: ' + s.message); return; }
+    status('経路 ' + Math.round(s.length) + 'cm を ' + F.carriers + '人で運ぶ場合。行をタップすると上に結果が出ます');
+    document.getElementById('notes').style.display = 'block';
+    chime();
+    // 一番厳しい結果(並びは入力どおり)から、最初に見られるものを出しておく
+    const first = (s.rows || []).findIndex(x => x.can_view);
+    if (first >= 0 && selected < 0) view(first);
+  };
+  poll();
+}
+// 判定が全部終わったら、短い音を2回鳴らす
+function chime() {
+  if (!audio) return;
+  try {
+    [0, 0.22].forEach(t => {
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.frequency.value = 880; o.connect(g); g.connect(audio.destination);
+      g.gain.setValueAtTime(0.15, audio.currentTime + t);
+      g.gain.exponentialRampToValueAtTime(0.001, audio.currentTime + t + 0.18);
+      o.start(audio.currentTime + t); o.stop(audio.currentTime + t + 0.2);
+    });
+  } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate(150);
+}
+async function view(i) {
+  if (viewing) return;
+  viewing = true;
+  selected = i;
+  document.querySelectorAll('#list .res').forEach((c, k) => c.classList.toggle('sel', k === i));
+  const lost = () => { viewing = false; viewStatus(LOST); };
   const r = await ask('view', {job: judged, index: i});
   if (!r) { lost(); return; }
-  if (r.error) { busy = false; viewStatus(r.error); return; }
+  if (r.error) { viewing = false; viewStatus(r.error); return; }
   const t0 = Date.now();
   const poll = async () => {
     const s = await ask('status?job=' + r.job);
     if (!s) { lost(); return; }
-    if (s.state === 'running') { viewStatus(name + ': ' + s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
-    busy = false;
-    if (s.state === 'error') { viewStatus(name + ': 立体表示を作れませんでした: ' + s.message); return; }
+    if (s.state === 'running') { viewStatus(s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
+    viewing = false;
+    if (s.state === 'error') { viewStatus('立体表示を作れませんでした: ' + s.message); return; }
     viewStatus('');
     showResult(s.scene);
   };
   poll();
 }
-function viewStatus(t) { document.getElementById('viewStatus').textContent = t; }
-async function judge() {
-  if (!pts.start || !pts.goal) { status('出発点と目的地の両方を置いてください'); return; }
-  if (busy) { status('計算中です。終わってから押してください'); return; }
-  status('計算中...');
-  viewStatus('');
-  showRows([]);
-  document.getElementById('notes').style.display = 'none';
-  clearResult();
-  const body = {start: pts.start, goal: pts.goal, items: document.getElementById('items').value,
-    carried_by: document.getElementById('by').value};
-  const r = await ask('judge', body);
-  if (!r) { status(LOST); return; }
-  if (r.error) { status(r.error); return; }
-  busy = true;
-  const t0 = Date.now();
-  const poll = async () => {
-    const s = await ask('status?job=' + r.job);
-    if (!s) { busy = false; status(LOST); return; }
-    showRows(s.rows, s.state === 'done');
-    if (s.state === 'running') { status(s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
-    busy = false;
-    if (s.state === 'error') { status('判定できませんでした: ' + s.message); return; }
-    judged = r.job;
-    status('経路 ' + Math.round(s.length) + 'cm を ' + F.carriers + '人で運ぶ場合');
-    document.getElementById('notes').style.display = 'block';
-  };
-  poll();
-}
-function status(t) { document.getElementById('status').textContent = t; }
 fetch('floor').then(r => r.json()).then(d => {
   F = d;
-  document.getElementById('items').value = d.items;
+  cardsFromText(d.items);
   const by = document.getElementById('by');
   for (const p of d.presets) { const o = el('option', p.label); o.value = p.key; by.appendChild(o); }
   by.value = d.preset;
   const notes = document.getElementById('notes');
-  notes.appendChild(el('div', d.legend));
-  notes.appendChild(el('div', '注意:'));
+  notes.appendChild(el('div', d.legend, 'muted'));
   const ul = el('ul');
   for (const n of d.notes) ul.appendChild(el('li', n));
   notes.appendChild(ul);
+  go(1);
   startView();
 });
 </script></body></html>
