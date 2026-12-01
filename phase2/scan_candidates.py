@@ -434,11 +434,22 @@ def build_space(args, parser):
         if args.seed:
             seed = tuple(args.seed)
         elif start:
-            seed = SS.seed_near(mesh, start)
+            seed = None   # 出発点の上から ScanSpace が選ぶ
         else:
             seed = SS.auto_seed(mesh)
     print("空間を作っています(約1分)...")
-    space = SS.ScanSpace(mesh, seed)
+    try:
+        if seed is None:
+            space = SS.ScanSpace(mesh, near=start)
+        else:
+            space = SS.ScanSpace(mesh, seed)
+    except ValueError as e:
+        parser.exit(1, f"空間を作れませんでした: {e}\n")
+    if space.leaked:
+        # 漏れた空間での判定は信用できないので、答えを出さない
+        parser.exit(1, "空間がスキャンの外へ漏れました(撮れていない壁がある)。"
+                       "判定は信用できないので出しません。--seed で別の起点を試すか、"
+                       "撮り直してください\n")
     if start is None or goal is None:
         start, goal, walk = space.propose_endpoints()
         print(f"出発点・目的地を自動で提案: {np.round(start, 0).tolist()} -> "

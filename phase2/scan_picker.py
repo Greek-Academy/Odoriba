@@ -210,10 +210,17 @@ class App:
         if sp is not None and float(sp.clearance_points([np.asarray(start) + [0, 0, 100]])[0]) > 0:
             return sp
         self.jobs[job] = {"state": "running", "message": "空間を作っています(約1分)..."}
-        seed = self.fixed_seed or SS.seed_near(self.mesh, start)
-        self.space = SS.ScanSpace(self.mesh, seed)
-        self.route = None
-        return self.space
+        self.space, self.route = None, None
+        if self.fixed_seed:
+            space = SS.ScanSpace(self.mesh, self.fixed_seed)
+        else:
+            space = SS.ScanSpace(self.mesh, near=start)   # 出発点の上から起点を選ぶ
+        if space.leaked:
+            # 漏れた空間での判定は信用できないので、答えを出さない(使い回しもしない)
+            raise ValueError("空間がスキャンの外へ漏れました(撮れていない壁がある)。"
+                             "出発点を別の所に置くか、撮り直してください")
+        self.space = space
+        return space
 
     def _ensure_route(self, job, start, goal):
         """出発点・目的地の中心線を持つ空間を返す(同じ経路なら作り直さない)。"""
@@ -255,11 +262,10 @@ class App:
                 rows = SC.judge_candidates(space, items, num_carriers=self.num_carriers,
                                            carried_by=carried_by, log=lambda *_: None,
                                            on_row=on_row)
-                length, leaked = space.centerline.s_total, space.leaked
+                length = space.centerline.s_total
             self.results[job] = {"rows": rows, "start": start, "goal": goal,
                                  "carried_by": carried_by}
-            self.jobs[job] = {"state": "done", "rows": shown, "length": length,
-                              "leaked": leaked}
+            self.jobs[job] = {"state": "done", "rows": shown, "length": length}
         except Exception as e:
             traceback.print_exc()
             self.jobs[job] = {"state": "error", "message": str(e)}
@@ -795,8 +801,7 @@ async function judge() {
     busy = false;
     if (s.state === 'error') { status('判定できませんでした: ' + s.message); return; }
     judged = r.job;
-    status('経路 ' + Math.round(s.length) + 'cm を ' + F.carriers + '人で運ぶ場合' +
-      (s.leaked ? ' (注意: 撮れていない壁から空間が漏れている。判定は信用できない)' : ''));
+    status('経路 ' + Math.round(s.length) + 'cm を ' + F.carriers + '人で運ぶ場合');
     document.getElementById('notes').style.display = 'block';
   };
   poll();
