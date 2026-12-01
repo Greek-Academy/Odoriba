@@ -13,10 +13,11 @@
 回し、「出発点を置く」「目的地を置く」を選んで床をクリックするとピンが立つ。
 以前は床の点を高さで色分けした図や、階ごとの間取り図に描き直していたが、
 実際の家と見比べる手がかりが無く、使えなかった(decisions.md 2026-11-24)。
-候補(名前, 幅, 奥行, 高さ, 分かれば重さ)を1行に1件ずつ書いて「判定する」を押すと、裏で掃引(1件あたり十数秒〜1分)を
+候補(名前, 幅, 奥行, 高さ, 分かれば重さ)を1行に1件ずつ書いて「判定する」を押すと、裏で掃引(1件あたり1〜3分)を
 回して、候補ごとの ○/△/× と理由を表で出す(scan_candidates と同じ判定)。
-表の「3Dで見る」を押すと、その候補が一番狭い所でどう詰まるかを3D
-(scan_viewer)で表示する。
+表の「立体で見る」を押すと、同じ立体表示の中に、経路の線・一番狭い所での家具と
+運ぶ人・当たる所の印を重ね、そこへ視点を寄せる(scan_scene)。経路上の位置を
+動かして、家具が運ばれていく様子も見られる。
 
 計算は時間がかかるので、要求を受けたらすぐ返し(ジョブ番号)、ブラウザが
 進み具合を問い合わせる形にしている(同期APIにしない、という方針どおり)。
@@ -37,18 +38,15 @@ from pathlib import Path
 from urllib.parse import urlparse, parse_qs, quote, unquote
 
 import numpy as np
-import plotly
 
 import fetch_viewer
 import phase2_lstair as L
 import scan_candidates as SC
 import scan_plan as SP
+import scan_scene as SCN
 import scan_space as SS
-import scan_viewer as SV
 
 PORT = 8001
-PLOTLY_JS = Path(plotly.__file__).parent / "package_data" / "plotly.min.js"
-OUT_DIR = Path(tempfile.mkdtemp(prefix="odoriba_picker_"))
 
 # 立体表示に渡すファイルの種類(スキャンの形・材質・写真)
 VIEW_TYPES = {".obj": "text/plain", ".mtl": "text/plain", ".jpg": "image/jpeg",
@@ -160,8 +158,13 @@ def read_point(p):
 
 
 def can_view(row):
-    """3Dで見せられる候補か(掃引していない候補は、見せる姿勢が無い)。"""
+    """立体で見せられる候補か(掃引していない候補は、見せる姿勢が無い)。"""
     return row["verdict"] != "unknown" and not row.get("too_heavy_flat")
+
+
+def margin_text(cm):
+    """余裕(cm)を「余裕◯cm / あと◯cm足りない」の言葉にする。"""
+    return f"余裕{cm:.0f}cm" if cm >= 0 else f"あと{-cm:.0f}cm足りない"
 
 
 def shown_row(row):
@@ -189,7 +192,7 @@ class App:
         self.default_preset = L.CARRIER_PRESET
         self.space = None
         self.route = None     # いまの中心線の (出発点, 目的地)
-        self.results = {}     # 判定ジョブ -> 3Dを作り直すのに要る値
+        self.results = {}     # 判定ジョブ -> 立体表示を作り直すのに要る値
         self.jobs = {}
         self.lock = threading.Lock()   # 中心線は ScanSpace に1つなので判定は1件ずつ
 
@@ -242,7 +245,7 @@ class App:
                     self.jobs[job] = {
                         "state": "running", "rows": list(shown),
                         "message": f"判定中 {len(shown)}/{len(items)} 件"
-                                   "(1件あたり十数秒〜1分)..."}
+                                   "(1件あたり1〜3分)..."}
 
                 def on_row(row):
                     shown.append(shown_row(row))
@@ -262,12 +265,13 @@ class App:
             self.jobs[job] = {"state": "error", "message": str(e)}
 
     def submit_view(self, judged_job, index):
-        """判定済みの候補1件の3Dを作るジョブを始める。(ジョブ番号, エラー文) を返す。"""
+        """判定済みの候補1件を立体表示に重ねる形にするジョブを始める。
+        (ジョブ番号, エラー文) を返す。"""
         res = self.results.get(judged_job)
         if res is None or not isinstance(index, int) or not 0 <= index < len(res["rows"]):
             return None, "その候補は見つかりません(もう一度判定してください)"
         if not can_view(res["rows"][index]):
-            return None, "この候補は3Dで見せられません"
+            return None, "この候補は立体で見せられません"
         job = uuid.uuid4().hex[:8]
         self.jobs[job] = {"state": "running", "message": "順番を待っています..."}
         threading.Thread(target=self._run_view, args=(job, res, res["rows"][index]),
@@ -280,8 +284,7 @@ class App:
             with self.lock:
                 space = self._ensure_route(job, res["start"], res["goal"])
                 self.jobs[job] = {"state": "running",
-                                  "message": "3Dを作っています(十数秒〜1分)..."}
-                out = OUT_DIR / f"{job}.html"
+                                  "message": "立体表示を作っています(1〜3分)..."}
                 # 表と同じ向き・同じ重さで判定し直す(一括判定は姿勢を残していない)
                 with SC.furniture_dims(a, b, up), \
                         SC.carried_weight(row.get("weight_kg"), res["carried_by"]):
@@ -289,11 +292,17 @@ class App:
                     # 表より少し甘い値が出る。表と同じ傾きの格子で判定する
                     result = SP.judge(space, num_carriers=self.num_carriers, rrt=False,
                                       tilt_detail=True, log=lambda *_: None)
-                    SV.render_html(space, self.mesh, result, str(out),
-                                   num_carriers=self.num_carriers,
-                                   include_plotlyjs="/plotly.min.js",
-                                   title=f"{row['name']} {SC.row_parts(row)['size']}")
-            self.jobs[job] = {"state": "done", "url": f"/result/{job}.html"}
+                    # 寄る位置は、表の判定を決めた位置にそろえる(余裕が一番小さい
+                    # 位置とは違うことがある)
+                    scene = SCN.result_scene(space, result, self.num_carriers,
+                                             np.linalg.inv(np.array(self.view["to_zup"])),
+                                             focus_s=row["s"], no_pose=bool(row["no_pose_s"]))
+            parts = SC.row_parts(row)
+            c = row["capacity_cm"]
+            scene.update(name=row["name"], size=parts["size"], reason=parts["reason"],
+                         ok=bool(not row["no_pose_s"] and c is not None and c >= 0),
+                         furniture_only=margin_text(scene["furniture_only_cm"]))
+            self.jobs[job] = {"state": "done", "scene": scene}
         except Exception as e:
             traceback.print_exc()
             self.jobs[job] = {"state": "error", "message": str(e)}
@@ -308,7 +317,6 @@ PAGE = """<!doctype html>
  button { font-size: 15px; padding: 6px 14px; margin-right: 6px; }
  button.on { background: #2c6fbb; color: white; }
  #status { margin: 10px 0; font-weight: bold; }
- #result { width: 100%; height: 760px; border: 1px solid #ccc; display: none; }
  .note { color: #666; font-size: 13px; }
  .row { margin: 8px 0; }
  textarea { width: 420px; height: 110px; font-size: 14px; vertical-align: top; }
@@ -321,6 +329,13 @@ PAGE = """<!doctype html>
  tr.ng td.mark { color: #c0392b; } tr.unknown td.mark { color: #888; }
  #notes { display: none; }
  #view { width: 100%; height: 600px; border: 1px solid #ccc; outline: none; touch-action: none; display: block; }
+ #stage { position: relative; overflow: hidden; }
+ #tag { position: absolute; display: none; transform: translate(-50%, -140%); pointer-events: none;
+        background: rgba(255,255,255,0.93); border: 2px solid #c0392b; border-radius: 6px;
+        padding: 4px 10px; font-weight: bold; font-size: 15px; white-space: nowrap; }
+ #tag.ok { border-color: #27ae60; }
+ #play { display: none; background: #f6f8fa; border: 1px solid #ccc; padding: 8px 10px; }
+ #pos { width: 420px; vertical-align: middle; }
  #cut { width: 320px; vertical-align: middle; }
 </style></head><body>
 <h2>1. 出発点と目的地のピンを床に立てる</h2>
@@ -329,7 +344,18 @@ PAGE = """<!doctype html>
  <button id="mGoal" onclick="setMode('goal')">■ 目的地を置く</button>
 </div>
 <div class="note" id="info"></div>
-<canvas id="view"></canvas>
+<div id="stage"><canvas id="view"></canvas><div id="tag"></div></div>
+<div class="row" id="play">
+ <div id="headline" style="font-weight: bold"></div>
+ <div class="row">
+  <button id="playBtn" onclick="togglePlay()">▶ 運んでみる</button>
+  <button onclick="goWorst()">一番厳しい所へ</button>
+  <input id="pos" type="range" min="0" max="0" step="0.02" value="0">
+  <span id="posText"></span>
+  <button onclick="clearResult()">重ねた結果を消す</button>
+ </div>
+ <div class="note">線の色: 緑=余裕あり / 黄=5cm未満 / 赤=足りない / 紫=持てる姿勢が無い・手が届かない。「一番厳しい所」は表の判定を決めた位置。家具と人は、各位置で試した中で一番余裕のある姿勢。位置(15cmごと)の間は、動きが見やすいよう形をなめらかにつないでいるだけで、その途中で引っかからないかは確かめていない</div>
+</div>
 <div class="row">この高さから上を隠す: <input id="cut" type="range" min="0" max="1000" value="1000">
  <span class="note" id="cutText">隠していない</span>
  <span class="note">(2階の床で1階が見えないときに下げる)</span>
@@ -346,11 +372,11 @@ PAGE = """<!doctype html>
 <div id="status"></div>
 <table id="rows"></table>
 <div id="viewStatus" class="row"></div>
-<iframe id="result"></iframe>
 <div class="note" id="notes"></div>
 <script>
 let F = null, mode = 'start', pts = {start: null, goal: null};
-let scene = null, bounds = null, unit = 1, pins = {start: null, goal: null};
+let scene = null, engine = null, cam = null, bounds = null, unit = 1, pins = {start: null, goal: null};
+let R = null;       // 重ねて表示している結果(無ければ null)
 let faceSign = 1;   // 面の頂点の並びから出した向きに掛けて、「部屋の内側を向く向き」にする符号
 const NAMES = {start: '出発点', goal: '目的地'};
 const PIN_COLORS = {start: '#27ae60', goal: '#c0392b'};
@@ -454,7 +480,7 @@ async function startView() {
     return;
   }
   const canvas = document.getElementById('view');
-  const engine = new BABYLON.Engine(canvas, true, {preserveDrawingBuffer: true});
+  engine = new BABYLON.Engine(canvas, true, {preserveDrawingBuffer: true});
   scene = new BABYLON.Scene(engine);
   scene.useRightHandedSystem = true;   // ファイルの座標をそのまま使う(左右を反転させない)
   scene.clearColor = new BABYLON.Color4(0.95, 0.95, 0.95, 1);
@@ -502,7 +528,7 @@ async function startView() {
   }
   unit = Math.hypot(F.to_zup[0][0], F.to_zup[1][0], F.to_zup[2][0]);   // ファイルの1単位が何cmか
   const center = min.add(max).scale(0.5), size = max.subtract(min).length();
-  const cam = new BABYLON.ArcRotateCamera('cam', -Math.PI / 3, Math.PI / 3.2, size * 1.1, center, scene);
+  cam = new BABYLON.ArcRotateCamera('cam', -Math.PI / 3, Math.PI / 3.2, size * 1.1, center, scene);
   cam.minZ = size / 2000; cam.maxZ = size * 20;
   cam.lowerRadiusLimit = size / 200; cam.upperRadiusLimit = size * 5;
   cam.wheelDeltaPercentage = 0.03;
@@ -513,11 +539,179 @@ async function startView() {
     if (pi.type === BABYLON.PointerEventTypes.POINTERTAP && pi.event.button === 0) onTap(scene.pointerX, scene.pointerY);
   });
   document.getElementById('cut').oninput = setCut;
-  engine.runRenderLoop(() => scene.render());
+  engine.runRenderLoop(() => { stepPlay(); scene.render(); placeTag(); });
+  document.getElementById('pos').oninput = ev => { stopPlay(); showAt(+ev.target.value); follow(1); };
   window.addEventListener('resize', () => engine.resize());
   info.textContent = '運ぶ人 ' + F.carriers + '人 / 左ドラッグで回す、右ドラッグで動かす、ホイールで寄る・引く。床をクリックするとピンが立つ' +
     ' (読み込み ' + ((Date.now() - t0) / 1000).toFixed(1) + '秒)';
   showPlaced();
+}
+// ---- 判定の結果を、同じ立体表示に重ねる ----
+const C3 = hex => BABYLON.Color3.FromHexString(hex);
+function plainMat(name, hex, lit) {
+  const mat = new BABYLON.StandardMaterial(name, scene);
+  if (lit) { mat.diffuseColor = C3(hex); mat.specularColor = new BABYLON.Color3(0, 0, 0); mat.twoSidedLighting = true; }
+  else { mat.emissiveColor = C3(hex); mat.disableLighting = true; }
+  mat.backFaceCulling = false;
+  return mat;
+}
+// 頂点の並び(x, y, z, ...)と三角形から、後で頂点を差し替えられる部品を作る
+function rawMesh(name, positions, indices, hex) {
+  const m = new BABYLON.Mesh(name, scene), vd = new BABYLON.VertexData(), normals = [];
+  BABYLON.VertexData.ComputeNormals(positions, indices, normals);
+  vd.positions = positions; vd.indices = indices; vd.normals = normals;
+  vd.applyToMesh(m, true);
+  m.material = plainMat(name, hex, true);
+  m.isPickable = false;
+  m.alwaysSelectAsActiveMesh = true;   // 頂点を差し替えるので、古い範囲で描画を省かせない
+  return m;
+}
+function setVerts(m, positions, indices) {
+  const normals = [];
+  BABYLON.VertexData.ComputeNormals(positions, indices, normals);
+  m.updateVerticesData(BABYLON.VertexBuffer.PositionKind, positions);
+  m.updateVerticesData(BABYLON.VertexBuffer.NormalKind, normals);
+}
+const V3 = (a, i) => new BABYLON.Vector3(a[i || 0], a[(i || 0) + 1], a[(i || 0) + 2]);
+function lineColor(c) { return c === null ? '#8e44ad' : c < 0 ? '#c0392b' : c < 5 ? '#f1c40f' : '#27ae60'; }
+// その位置の余裕。持てる姿勢が無い・手が届かない位置は null(壁との距離ではないので cm で言わない)
+function wallClearance(f) { return f.box === null || f.reach ? null : f.clearance; }
+function clearResult() {
+  stopPlay();
+  if (R) for (const m of R.meshes) m.dispose(false, true);
+  R = null;
+  document.getElementById('tag').style.display = 'none';
+  document.getElementById('play').style.display = 'none';
+}
+function showResult(d) {
+  clearResult();
+  const meshes = [], fr = d.frames, w = d.bottleneck.frame;
+  // 経路の線: 位置と位置の間を、両端の余裕の小さい方の色で塗る。壁の向こうでも見えるよう最後に描く
+  for (let i = 0; i + 1 < fr.length; i++) {
+    const a = wallClearance(fr[i]), b = wallClearance(fr[i + 1]);
+    const t = BABYLON.MeshBuilder.CreateTube('seg', {path: [V3(fr[i].at), V3(fr[i + 1].at)], radius: 2.5 / unit, tessellation: 6}, scene);
+    t.material = plainMat('seg', lineColor(a === null || b === null ? null : Math.min(a, b)), false);
+    t.isPickable = false; t.renderingGroupId = 1;
+    meshes.push(t);
+  }
+  // 一番厳しい所に持てる姿勢が無いこともあるので、形は姿勢のある位置のもので作っておく(showAt が差し替える)
+  const first = fr.find(f => f.box !== null);
+  const box = rawMesh('furniture', first.box, d.box_tris, '#2c6fbb');
+  const people = first.people.map((v, k) => rawMesh('carrier' + k, v, d.people_tris, '#e07b39'));
+  meshes.push(box, ...people);
+  // 当たる所(その姿勢で一番余裕の小さい点)の印。姿勢が無い位置なら、経路の上の家具の高さあたりに出す
+  const ok = d.ok;
+  const mark = BABYLON.MeshBuilder.CreateSphere('mark', {diameter: 12 / unit}, scene);
+  mark.material = plainMat('mark', ok ? '#27ae60' : '#c0392b', false);
+  if (d.bottleneck.contact) mark.position = V3(d.bottleneck.contact);
+  else { mark.position = V3(fr[w].at); mark.position.y += 60 / unit; }
+  mark.isPickable = false; mark.renderingGroupId = 1;
+  meshes.push(mark);
+  R = {d, meshes, box, people, mark, t: w, playing: false};
+  const tag = document.getElementById('tag');
+  tag.textContent = d.reason.split('(')[0];
+  tag.className = ok ? 'ok' : '';
+  document.getElementById('headline').textContent = d.name + ' ' + d.size + ': ' + d.reason +
+    ' / 家具だけなら' + d.furniture_only;
+  const pos = document.getElementById('pos');
+  pos.max = fr.length - 1;
+  document.getElementById('play').style.display = 'block';
+  goWorst();
+}
+// 2つの頂点の並びを、割合 u でつなぐ
+function mix(a, b, u) {
+  if (u <= 0) return a;
+  if (u >= 1) return b;
+  const out = new Array(a.length);
+  for (let i = 0; i < a.length; i++) out[i] = a[i] + (b[i] - a[i]) * u;
+  return out;
+}
+// 経路上の位置 t(0〜位置の数-1。小数なら、前後の位置の間)の家具と人を表示する。
+// 判定したのは整数の位置だけ。間は、見やすいよう形をつないでいるだけ
+function showAt(t) {
+  if (!R) return;
+  const d = R.d, n = d.frames.length;
+  t = Math.max(0, Math.min(n - 1, t));
+  R.t = t;
+  document.getElementById('pos').value = t;
+  const i = Math.min(Math.floor(t), Math.max(n - 2, 0)), a = d.frames[i], b = d.frames[Math.min(i + 1, n - 1)];
+  let u = t - i;
+  // 片方に持てる姿勢が無いときは、つながずに近い方をそのまま出す
+  if (a.box === null || b.box === null) u = u < 0.5 ? 0 : 1;
+  const near = u < 0.5 ? a : b, has = near.box !== null;
+  // 数字は判定した位置のものだけを出す(間の値はつながない)
+  const c = has ? near.clearance : null;
+  const ng = has && c < 0;
+  R.box.setEnabled(has);
+  R.people.forEach(m => m.setEnabled(has));
+  if (has) {
+    setVerts(R.box, mix(a.box, b.box, u), d.box_tris);
+    R.box.material.diffuseColor = C3(ng ? '#c0392b' : '#2c6fbb');
+    R.people.forEach((m, k) => { setVerts(m, mix(a.people[k], b.people[k], u), d.people_tris); m.material.diffuseColor = C3(ng ? '#c0392b' : '#e07b39'); });
+  }
+  const sCm = a.s + (b.s - a.s) * (t - i);
+  const where = '出発点から ' + (sCm / 100).toFixed(1) + 'm / ' + (d.length / 100).toFixed(1) + 'm: ';
+  document.getElementById('posText').textContent = where + (!has ? '持てる姿勢が無い' :
+    near.reach ? '手が届かない' :
+    ng ? 'あと' + Math.max(1, Math.round(-c)) + 'cm足りない' : '余裕' + Math.round(c) + 'cm') +
+    (Math.abs(t - d.bottleneck.frame) < 0.01 ? ' (一番厳しい所)' : '');
+}
+// 一番厳しい所(表の判定を決めた位置)を表示し、そこへ視点を寄せる。上の階の床で隠れないよう、その上を隠す
+function goWorst() {
+  if (!R) return;
+  stopPlay();
+  const d = R.d, w = d.bottleneck.frame;
+  showAt(w);
+  const s = document.getElementById('cut');
+  const top = d.frames[w].at[1] + 240 / unit;
+  if (top < bounds.max.y) { s.value = Math.ceil(s.max * (top - bounds.min.y) / (bounds.max.y - bounds.min.y)); setCut(); }
+  cam.setTarget(R.mark.position.clone());
+  cam.radius = 420 / unit;
+  cam.beta = Math.min(cam.beta, 1.05);
+  document.getElementById('view').scrollIntoView({behavior: 'smooth', block: 'center'});
+}
+function stopPlay() {
+  if (R) R.playing = false;
+  document.getElementById('playBtn').textContent = '▶ 運んでみる';
+}
+function togglePlay() {
+  if (!R) return;
+  if (R.playing) { stopPlay(); return; }
+  if (R.t >= R.d.frames.length - 1) showAt(0);
+  R.playing = true;
+  document.getElementById('playBtn').textContent = '■ 止める';
+}
+const PLAY_SPEED = 60;   // 運んでいく速さ(cm/秒)
+// 描くたびに呼ぶ: 再生中なら、経った時間のぶんだけ位置を進め、視点を家具に付いていかせる
+function stepPlay() {
+  if (!R || !R.playing) return;
+  const d = R.d, n = d.frames.length;
+  if (n < 2) { stopPlay(); return; }
+  const i = Math.min(Math.floor(R.t), n - 2), ds = Math.max(1, d.frames[i + 1].s - d.frames[i].s);
+  const dt = Math.min(engine.getDeltaTime(), 100) / 1000;   // 画面が止まっていた後に飛ばない
+  const t = R.t + PLAY_SPEED * dt / ds;
+  showAt(t);
+  follow(Math.min(1, dt * 3));
+  if (t >= n - 1) stopPlay();
+}
+// 視点の中心を、いま表示している位置へ寄せる(rate=1 ならすぐ、小さければ少しずつ)
+function follow(rate) {
+  const fr = R.d.frames, j = Math.min(Math.floor(R.t), Math.max(fr.length - 2, 0));
+  const at = BABYLON.Vector3.Lerp(V3(fr[j].at), V3(fr[Math.min(j + 1, fr.length - 1)].at), R.t - j);
+  at.y += 60 / unit;   // 床ではなく、家具の高さのあたりを見る
+  cam.setTarget(BABYLON.Vector3.Lerp(cam.target, at, rate));
+}
+// 当たる所の印の上に、足りない量の札を出す(印が画面の外・カメラの後ろなら隠す)
+function placeTag() {
+  const tag = document.getElementById('tag');
+  if (!R) return;
+  const w = engine.getRenderWidth(), h = engine.getRenderHeight();
+  const p = BABYLON.Vector3.Project(R.mark.position, BABYLON.Matrix.Identity(), scene.getTransformMatrix(), cam.viewport.toGlobal(w, h));
+  const canvas = document.getElementById('view');
+  if (p.z < 0 || p.z > 1 || p.x < 0 || p.x > w || p.y < 0 || p.y > h) { tag.style.display = 'none'; return; }
+  tag.style.display = 'block';
+  tag.style.left = (p.x * canvas.clientWidth / w) + 'px';
+  tag.style.top = (p.y * canvas.clientHeight / h) + 'px';
 }
 function el(tag, text, cls) {
   const e = document.createElement(tag);
@@ -550,7 +744,7 @@ function showRows(rows, done) {
     tr.appendChild(el('td', r.extras.join(' / ')));
     const td = el('td');
     if (done && r.can_view) {
-      const b = el('button', '3Dで見る');
+      const b = el('button', '立体で見る');
       b.onclick = () => view(i, r.name);
       td.appendChild(b);
     }
@@ -561,8 +755,6 @@ function showRows(rows, done) {
 async function view(i, name) {
   if (busy) { viewStatus('計算中です。終わってから押してください'); return; }
   busy = true;
-  const fr = document.getElementById('result');
-  fr.style.display = 'none';
   const lost = () => { busy = false; viewStatus(LOST); };
   const r = await ask('/view', {job: judged, index: i});
   if (!r) { lost(); return; }
@@ -573,9 +765,9 @@ async function view(i, name) {
     if (!s) { lost(); return; }
     if (s.state === 'running') { viewStatus(name + ': ' + s.message + ' ' + Math.round((Date.now() - t0) / 1000) + '秒'); setTimeout(poll, 1000); return; }
     busy = false;
-    if (s.state === 'error') { viewStatus(name + ': 3Dを作れませんでした: ' + s.message); return; }
-    viewStatus(name + ': 一番狭い所での様子(左=家具だけ、右=人が運ぶ)');
-    fr.src = s.url; fr.style.display = 'block';
+    if (s.state === 'error') { viewStatus(name + ': 立体表示を作れませんでした: ' + s.message); return; }
+    viewStatus('');
+    showResult(s.scene);
   };
   poll();
 }
@@ -587,7 +779,7 @@ async function judge() {
   viewStatus('');
   showRows([]);
   document.getElementById('notes').style.display = 'none';
-  document.getElementById('result').style.display = 'none';
+  clearResult();
   const body = {start: pts.start, goal: pts.goal, items: document.getElementById('items').value,
     carried_by: document.getElementById('by').value};
   const r = await ask('/judge', body);
@@ -663,8 +855,6 @@ def make_handler(app):
             u = urlparse(self.path)
             if u.path == "/":
                 self._send(PAGE.encode("utf-8"), "text/html; charset=utf-8")
-            elif u.path == "/plotly.min.js":
-                self._send(PLOTLY_JS.read_bytes(), "application/javascript")
             elif u.path.startswith("/vendor/"):
                 self._file(fetch_viewer.VENDOR_DIR, u.path, VENDOR_TYPES)
             elif u.path.startswith("/scan/"):
@@ -674,12 +864,6 @@ def make_handler(app):
             elif u.path == "/status":
                 job = parse_qs(u.query).get("job", [""])[0]
                 self._json(app.jobs.get(job, {"state": "error", "message": "不明なジョブ"}))
-            elif u.path.startswith("/result/") and u.path.endswith(".html"):
-                f = OUT_DIR / Path(u.path).name
-                if f.exists():
-                    self._send(f.read_bytes(), "text/html; charset=utf-8")
-                else:
-                    self.send_error(404)
             else:
                 self.send_error(404)
 
